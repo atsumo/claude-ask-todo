@@ -1,0 +1,10 @@
+{
+  "name": "ask-todo",
+  "version": "0.1.0",
+  "description": "確認ごととTODOを会話の横のペインに出し、ボタンで答えられるようにする",
+  "types": "./types/index.d.ts",
+  "license": "MIT",
+  "author": {
+    "name": "atsumo"
+  }
+}
