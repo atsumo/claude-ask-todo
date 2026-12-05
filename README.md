@@ -4,6 +4,8 @@ A Claude Code mod that keeps Claude's questions for you and your TODOs beside th
 
 Claude Code の会話の横に「確認・TODO」ペインを出す Mod です。Claude はあなたにしか決められない確認をペインに出し、回答を待たずに作業を続けます。あなたはボタンか数字キーで答え、答えは次のターンとして Claude に届きます。
 
+![ask-todo: a question with numbered choices in the band above the prompt, and the pane with ASK, TODO, MADE and SEEN beside the chat](docs/screenshot.png)
+
 ## Install
 
 At the prompt of a Claude Code terminal session:
