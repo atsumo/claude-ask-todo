@@ -16,6 +16,8 @@ const resources = atom({ plugin: 'ask-todo', key: 'resources' } as const, [], {
 })
 const showAllRefs = atom({ plugin: 'ask-todo', key: 'showAllRefs' } as const, false)
 const previewOpen = atom({ plugin: 'ask-todo', key: 'previewOpen' } as const, null as string | null)
+const isAdding = atom({ plugin: 'ask-todo', key: 'isAdding' } as const, false)
+const noteOpen = atom({ plugin: 'ask-todo', key: 'noteOpen' } as const, null as string | null)
 
 const AGENT_BROWSER = ['/usr/bin/env', 'agent-browser']
 const SHOT = { width: 1000, height: 640 }
@@ -63,7 +65,7 @@ const summary = (list: Item[]) => {
     .map(one =>
       one.kind === 'question'
         ? `[${one.id}] 確認: ${one.text}`
-        : `[${one.id}] TODO: ${one.text}`,
+        : `[${one.id}] TODO: ${one.text}${one.note ? ' 📝' : ''}`,
     )
     .join('\n')
 }
@@ -75,8 +77,93 @@ const shortPath = (path: string, cwd: string) => {
   return home.split('/').slice(-2).join('/')
 }
 
-const fit = (text: string, width: number) =>
-  text.length <= width ? text : `${text.slice(0, Math.max(1, width - 1))}…`
+// Terminal cells, not code units: East Asian wide and fullwidth characters take two.
+const cellsOf = (ch: string) => {
+  const c = ch.codePointAt(0) ?? 0
+
+  return (c >= 0x1100 && c <= 0x115f) ||
+    (c >= 0x2e80 && c <= 0xa4cf) ||
+    (c >= 0xac00 && c <= 0xd7a3) ||
+    (c >= 0xf900 && c <= 0xfaff) ||
+    (c >= 0xfe30 && c <= 0xfe4f) ||
+    (c >= 0xff00 && c <= 0xff60) ||
+    (c >= 0xffe0 && c <= 0xffe6) ||
+    (c >= 0x1f300 && c <= 0x1faff) ||
+    (c >= 0x20000 && c <= 0x3fffd)
+    ? 2
+    : 1
+}
+const cells = (text: string) => [...text].reduce((n, ch) => n + cellsOf(ch), 0)
+
+const fit = (text: string, width: number) => {
+  if (cells(text) <= width) return text
+  let out = ''
+  let used = 0
+  for (const ch of text) {
+    const w = cellsOf(ch)
+    if (used + w > Math.max(1, width - 1)) break
+    out += ch
+    used += w
+  }
+
+  return `${out}…`
+}
+
+const URL_RE = /https?:\/\/[^\s<>()（）]+/g
+
+// A TODO's links leave its text and become short buttons at the end of its row.
+const splitLinks = (text: string) => {
+  const urls = text.match(URL_RE) ?? []
+  const title = text.replace(URL_RE, '').replace(/\s{2,}/g, ' ').trim()
+
+  return { title: title || text, urls }
+}
+
+// A leading 【…】 tag carries the deadline: 【12/9】, 【12/10〜12/16】, 【12/24まで】, 【期限切れ?】.
+type Group = 'overdue' | 'soon' | 'week' | 'later' | 'none'
+const GROUPS: { key: Group; label: string }[] = [
+  { key: 'overdue', label: '期限切れ' },
+  { key: 'soon', label: '今日・明日' },
+  { key: 'week', label: '7日以内' },
+  { key: 'later', label: 'それ以降' },
+  { key: 'none', label: '期限なし' },
+]
+const DAY = 24 * 60 * 60 * 1000
+
+const parseDue = (text: string, now: number) => {
+  const tag = text.match(/^\s*【([^】]+)】\s*/)
+  if (!tag) return { rest: text, group: 'none' as Group, due: '' }
+  const inner = tag[1]!.trim()
+  const rest = text.slice(tag[0].length)
+  if (/期限切れ/.test(inner)) return { rest, group: 'overdue' as Group, due: '' }
+  const dates = [...inner.matchAll(/(\d{1,2})\/(\d{1,2})/g)]
+  const last = dates[dates.length - 1]
+  if (!last) return { rest, group: 'none' as Group, due: inner }
+
+  const today = new Date(now)
+  today.setHours(0, 0, 0, 0)
+  const at = new Date(today.getFullYear(), Number(last[1]) - 1, Number(last[2]))
+  // A date far behind today is next year's: 【1/7】 written in December.
+  if (at.getTime() < today.getTime() - 180 * DAY) at.setFullYear(at.getFullYear() + 1)
+  const days = Math.round((at.getTime() - today.getTime()) / DAY)
+  const group: Group = days < 0 ? 'overdue' : days <= 1 ? 'soon' : days <= 7 ? 'week' : 'later'
+
+  return { rest, group, due: inner }
+}
+
+const linkLabel = (url: string) => {
+  const host = url.replace(/^https?:\/\//, '').split('/')[0] ?? ''
+  if (/slack\.com$/.test(host)) return 'slack'
+  if (/notion\.(so|com)$/.test(host)) return 'notion'
+  if (/^docs\.google\.com$/.test(host)) return 'gdoc'
+  if (/^drive\.google\.com$/.test(host)) return 'drive'
+  if (/linear\.app$/.test(host)) return 'linear'
+  if (/github\.com$/.test(host)) return 'gh'
+  if (/figma\.com$/.test(host)) return 'figma'
+  if (/claude\.ai$/.test(host) && /\/artifact\//.test(url)) return 'doc'
+
+  return host.replace(/^www\./, '').split('.')[0] || 'link'
+}
 
 const openTarget = (target: string) => {
   if (/^https?:\/\//.test(target)) return target
@@ -89,10 +176,173 @@ let cacheDir = ''
 let queue: Promise<unknown> = Promise.resolve()
 const pngCache = new Map<string, string>()
 
+// Hub bridge (docs/protocol.md): mirror this session's items to a shared folder and take
+// answers the hub drops in this session's inbox. The items stay this session's own.
+const HUB_VERSION = 1
+const HEARTBEAT_MS = 30_000
+const POLL_MS = 2_000
+const hub = {
+  root: '',
+  cwd: '',
+  rexSession: '',
+  rexBlock: '',
+  label: '',
+  sid: '',
+  lastWrite: 0,
+  polling: false,
+}
+
+const baseName = (path: string) => path.replace(/\/+$/, '').split('/').pop() || path
+
+// Code pages: a local file rendered with highlight.js (assets/highlight, BSD-3-Clause) and line
+// numbers, written beside the previews and opened in terminal-browser.
+const LANG: Record<string, string> = {
+  ts: 'typescript', tsx: 'typescript', mts: 'typescript', cts: 'typescript',
+  js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript',
+  go: 'go', py: 'python', rs: 'rust', rb: 'ruby', lua: 'lua', swift: 'swift', kt: 'kotlin',
+  java: 'java', md: 'markdown', json: 'json', yml: 'yaml', yaml: 'yaml', toml: 'ini',
+  sh: 'bash', zsh: 'bash', bash: 'bash', css: 'css', scss: 'scss', sql: 'sql', xml: 'xml',
+  diff: 'diff', makefile: 'makefile', dockerfile: 'dockerfile',
+}
+const escapeHtml = (text: string) =>
+  text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+let hljsAssets: { js: string; css: string } | undefined
+
+// Splits the highlighted html into numbered lines, closing and reopening spans that run past
+// a line end (block comments, template strings).
+const LINES_SCRIPT = `
+const code = document.querySelector('code');
+if (code.className) hljs.highlightElement(code); else code.innerHTML = hljs.highlightAuto(code.textContent).value;
+const stack = []; const out = [];
+for (const line of code.innerHTML.split('\\n')) {
+  let html = stack.join('') + line;
+  for (const m of line.matchAll(/<span[^>]*>|<\\/span>/g)) m[0] === '</span>' ? stack.pop() : stack.push(m[0]);
+  html += '</span>'.repeat(stack.length);
+  out.push('<span class="ln" data-n="' + (out.length + 1) + '">' + (html || ' ') + '</span>');
+}
+code.innerHTML = out.join('');
+`
+
+async function codePage($: EngineInterface, path: string) {
+  if (!cacheDir || !(await $.fs.exists(path).catch(() => false))) return undefined
+  const text = await $.fs.read(path)
+  if (!hljsAssets) {
+    const dir = `${$.plugin.root}/assets/highlight`
+    hljsAssets = { js: await $.fs.read(`${dir}/highlight.min.js`), css: await $.fs.read(`${dir}/github-dark.min.css`) }
+  }
+  const name = baseName(path)
+  const ext = (name.includes('.') ? name.split('.').pop() : name)!.toLowerCase()
+  const lang = LANG[ext]
+  const page = `${cacheDir.replace(/previews$/, 'code')}/${hash(path)}.html`
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(name)}</title>
+<style>${hljsAssets.css}
+body{margin:0;background:#0d1117;color:#e6edf3;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace}
+header{position:sticky;top:0;z-index:1;padding:6px 12px;background:#161b22;color:#8b949e;border-bottom:1px solid #30363d;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:rtl;text-align:left}
+pre{margin:0}code.hljs,code{display:block;padding:8px 0;background:transparent}
+.ln{display:block;padding-right:12px;white-space:pre}
+.ln::before{content:attr(data-n);display:inline-block;width:4em;margin-right:1em;text-align:right;color:#6e7681;user-select:none}
+</style></head><body><header>${escapeHtml(path)}</header>
+<pre><code${lang ? ` class="language-${lang}"` : ''}>${escapeHtml(text)}</code></pre>
+<script>${hljsAssets.js}</script><script>${LINES_SCRIPT}</script></body></html>`
+  await $.fs.write(page, html)
+
+  return page
+}
+
+async function refreshLabel($: EngineInterface) {
+  hub.label = baseName(hub.cwd)
+  if (!hub.rexSession) return
+  const listed = await $.process.run(['rex', 'session', 'list', '--json']).catch(() => undefined)
+  if (listed?.exitCode !== 0) return
+  try {
+    const parsed = JSON.parse(listed.stdout) as { sessions?: { session_id: string; label?: string }[] }
+    const mine = parsed.sessions?.find(one => one.session_id === hub.rexSession)
+    if (mine?.label) hub.label = mine.label
+  } catch {
+    // keep the folder name
+  }
+}
+
+async function mirror($: EngineInterface) {
+  if (!hub.root) return
+  const sid = await $.session.id().catch(() => '')
+  if (!sid) return
+  if (hub.sid && hub.sid !== sid) {
+    // A /clear goes on under a new id: the old file would be a ghost.
+    await $.process.run(['rm', '-f', `${hub.root}/sessions/${hub.sid}.json`]).catch(() => undefined)
+  }
+  hub.sid = sid
+  const list = await read($, items)
+  const open = list.filter(one => !one.isDone)
+  const done = list.filter(one => one.isDone).slice(-10)
+  const file = `${hub.root}/sessions/${sid}.json`
+  const body = JSON.stringify({
+    version: HUB_VERSION,
+    sessionId: sid,
+    ...(hub.rexSession ? { rexSessionId: hub.rexSession } : {}),
+    ...(hub.rexBlock ? { rexBlockId: hub.rexBlock } : {}),
+    label: hub.label || baseName(hub.cwd),
+    cwd: hub.cwd,
+    updatedAt: Date.now(),
+    items: [...open, ...done],
+  })
+  await $.fs.write(`${file}.tmp`, body)
+  await $.process.run(['mv', '-f', `${file}.tmp`, file])
+  hub.lastWrite = Date.now()
+}
+
+async function setItems($: EngineInterface, fn: (now: Item[]) => Item[]) {
+  await update($, items, fn)
+  await mirror($).catch(() => undefined)
+}
+
+type InboxRequest = { version?: number; action?: string; itemId?: string; value?: string }
+
+async function pollInbox($: EngineInterface) {
+  if (!hub.root || hub.polling) return
+  hub.polling = true
+  try {
+    if (!hub.sid || Date.now() - hub.lastWrite > HEARTBEAT_MS) {
+      await refreshLabel($)
+      await mirror($)
+    }
+    if (!hub.sid) return
+    const dir = `${hub.root}/inbox/${hub.sid}`
+    const entries = await $.fs.list(dir).catch(() => [])
+    const names = entries
+      .filter(one => one.kind === 'file' && one.name.endsWith('.json'))
+      .map(one => one.name)
+      .sort()
+    for (const name of names) {
+      const path = `${dir}/${name}`
+      const text = await $.fs.read(path).catch(() => '')
+      await $.process.run(['rm', '-f', path]).catch(() => undefined)
+      let req: InboxRequest
+      try {
+        req = JSON.parse(text) as InboxRequest
+      } catch {
+        continue
+      }
+      if (req.version !== HUB_VERSION || !req.itemId) continue
+      const item = (await read($, items)).find(one => one.id === req.itemId)
+      if (!item || item.isDone) continue
+      if (req.action === 'answer' && item.kind === 'question' && req.value?.trim()) {
+        await answerQuestion($, item, req.value)
+        void $.ui.toast(`ハブから ${item.id} に回答: ${req.value}`)
+      } else if (req.action === 'done' && item.kind === 'todo') {
+        await setItems($, now => now.map(one => (one.id === item.id ? { ...one, isDone: true } : one)))
+        void $.ui.toast(`ハブから ${item.id} を完了`)
+      }
+    }
+  } finally {
+    hub.polling = false
+  }
+}
+
 async function answerQuestion($: EngineInterface, q: Item, value: string) {
   const text = value.trim()
   if (!text) return
-  await update($, items, now =>
+  await setItems($, now =>
     now.map(one => (one.id === q.id ? { ...one, isDone: true, answer: text } : one)),
   )
   // The submit waits for the session to be idle, which can outlast a press's 10s budget.
@@ -122,12 +372,26 @@ function capture($: EngineInterface, target: string, source: string) {
     .catch(() => undefined)
 }
 
-export const register: Register = on => {
+export const register: Register = (on, options) => {
+  const linkOpener = options.linkOpener === 'terminal-browser' ? 'terminal-browser' : 'browser'
   let cwd = ''
   on('session.start', async ($, e, next) => {
     cwd = e.cwd
     const home = await $.process.run(['printenv', 'HOME']).catch(() => undefined)
     if (home?.exitCode === 0 && home.stdout.trim()) cacheDir = `${home.stdout.trim()}/.cache/ask-todo/previews`
+    const env = async (name: string) => {
+      const got = await $.process.run(['printenv', name]).catch(() => undefined)
+
+      return got?.exitCode === 0 ? got.stdout.trim() : ''
+    }
+    const root = (await env('ASK_TODO_DIR')) || (home?.exitCode === 0 ? `${home.stdout.trim()}/.cache/ask-todo` : '')
+    hub.root = (await env('ASK_TODO_HUB')) === '0' ? '' : root
+    hub.cwd = e.cwd
+    hub.rexSession = await env('REX_SESSION')
+    hub.rexBlock = await env('REX_BLOCK')
+    hub.sid = ''
+    hub.lastWrite = 0
+    if (hub.root) $.clock.every(POLL_MS, () => void pollInbox($).catch(() => undefined))
     await $.command.register({
       name: 'board',
       description: '確認・TODO ペインを開く',
@@ -170,17 +434,30 @@ export const register: Register = on => {
       description:
         '「確認・TODO」ペインの項目を操作する。' +
         'add: ユーザーがやる必要のある作業（手動ログイン、レビュー、外部への連絡など）や、後回しにした作業を追加。' +
-        'done: id の TODO を完了、または確認を取り下げる。remove: id を削除。list: 未解決の一覧を返す。',
+        'done: id の TODO を完了、または確認を取り下げる。remove: id を削除。list: 未解決の一覧を返す。' +
+        'note: id の TODO にメモ（背景・進め方の手順・完了条件・下書きなど）を付ける／書き換える。add でも note を同時に渡せる。',
       inputSchema: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['add', 'done', 'remove', 'list'] },
+          action: { type: 'string', enum: ['add', 'done', 'remove', 'list', 'note'] },
           text: { type: 'string', description: 'add のときの内容' },
+          note: {
+            type: 'string',
+            description: 'add / note のときのメモ。行を押すと展開される。改行可。空文字で消す',
+          },
           id: { type: 'string', description: 'done / remove の対象 (q1, t2 など)' },
         },
         required: ['action'],
       },
     })
+
+    return next(e)
+  })
+
+  on('session.end', async ($, e, next) => {
+    if (hub.root && hub.sid) {
+      await $.process.run(['rm', '-f', `${hub.root}/sessions/${hub.sid}.json`]).catch(() => undefined)
+    }
 
     return next(e)
   })
@@ -259,7 +536,7 @@ export const register: Register = on => {
     const input = e as unknown as { question?: string; choices?: string[]; context?: string; recommended?: string }
     if (!input.question) return { deny: 'question が必要です' }
     let id = ''
-    await update($, items, list => {
+    await setItems($, list => {
       id = nextId(list, 'q')
 
       return [
@@ -272,6 +549,7 @@ export const register: Register = on => {
           recommended: input.recommended,
           choices: (input.choices ?? []).slice(0, 4),
           isDone: false,
+          createdAt: Date.now(),
         },
       ]
     })
@@ -284,24 +562,47 @@ export const register: Register = on => {
   })
 
   on('tool.call', { tool: 'mcp__ask-todo__todo' }, async ($, e) => {
-    const input = e as unknown as { action?: string; text?: string; id?: string }
+    const input = e as unknown as { action?: string; text?: string; id?: string; note?: string }
     const list = await read($, items)
     if (input.action === 'add') {
       if (!input.text) return { deny: 'add には text が必要です' }
       const id = nextId(list, 't')
-      await update($, items, now => [
+      await setItems($, now => [
         ...now,
-        { id, kind: 'todo' as const, text: input.text!, isDone: false },
+        {
+          id,
+          kind: 'todo' as const,
+          text: input.text!,
+          ...(input.note?.trim() ? { note: input.note.trim() } : {}),
+          isDone: false,
+          createdAt: Date.now(),
+        },
       ])
       void $.ui.open({ id: PANE, title: TITLE })
 
       return { result: `TODO ${id} を追加しました。\n${summary(await read($, items))}` }
     }
+    if (input.action === 'note') {
+      if (!list.some(one => one.id === input.id && one.kind === 'todo')) {
+        return { deny: `TODO ${input.id} は見つかりません。\n${summary(list)}` }
+      }
+      const note = input.note?.trim()
+      await setItems($, now =>
+        now.map(one => {
+          if (one.id !== input.id) return one
+          const { note: _, ...rest } = one
+
+          return note ? { ...rest, note } : rest
+        }),
+      )
+
+      return { result: `${input.id} のメモを${note ? '更新' : '消去'}しました。` }
+    }
     if (input.action === 'done' || input.action === 'remove') {
       if (!list.some(one => one.id === input.id)) {
         return { deny: `id ${input.id} は見つかりません。\n${summary(list)}` }
       }
-      await update($, items, now =>
+      await setItems($, now =>
         input.action === 'remove'
           ? now.filter(one => one.id !== input.id)
           : now.map(one => (one.id === input.id ? { ...one, isDone: true } : one)),
@@ -384,7 +685,11 @@ export const register: Register = on => {
     const list = await read($, items)
     const refsAll = await read($, resources)
     const isAllRefs = await read($, showAllRefs)
+    const adding = await read($, isAdding)
+    const openNote = await read($, noteOpen)
     const width = Math.max(20, (e.props.bodyColumns ?? 48) - 14)
+    // A TODO row spans the pane less its paddingX, kept one short so it never wraps.
+    const rowCells = Math.max(20, (e.props.bodyColumns ?? 48) - 3)
 
     const questions = list.filter(one => one.kind === 'question' && !one.isDone)
     const todos = list.filter(one => one.kind === 'todo')
@@ -398,13 +703,26 @@ export const register: Register = on => {
     const answer = (q: Item, value: string) => answerQuestion($, q, value)
 
     const toggle = (t: Item) =>
-      update($, items, now =>
+      setItems($, now =>
         now.map(one => (one.id === t.id ? { ...one, isDone: !one.isDone } : one)),
       )
 
     // ui.press has a 10s budget and terminal-browser can take longer, so the press returns at once.
     const open = (r: Resource) => {
-      const url = openTarget(r.target)
+      if (r.target.startsWith('/') && !isHtml(r.target)) {
+        // A local file that is not html is code to read: a highlighted page of it, so the
+        // browser's own tools (send to agent) still work on it.
+        void codePage($, r.target)
+          .then(page => (page ? browse(`file://${page}`, r.target) : $.ui.toast(`ファイルがありません: ${r.target}`)))
+          .catch(() => $.ui.toast(`開けませんでした: ${r.target}`))
+
+        return
+      }
+      browse(openTarget(r.target), r.target)
+    }
+
+    const browse = (url: string, target: string) => {
+      const r = { target }
       void $.process
         .run([...BROWSER, 'new-tab', url])
         .then(({ exitCode, stdout, stderr }) => {
@@ -419,6 +737,125 @@ export const register: Register = on => {
           if (result && result.exitCode !== 0) void $.ui.toast(`terminal-browser で開けませんでした: ${r.target}`)
         })
         .catch(() => $.ui.toast(`terminal-browser で開けませんでした: ${r.target}`))
+    }
+
+    const now = Date.now()
+    const todoRows = todoOrder.map(t => {
+      const { rest, group, due } = parseDue(t.text, now)
+      const { title, urls } = splitLinks(rest)
+
+      return { t, group, due, title, urls }
+    })
+    const DUE_COLOR: Record<Group, string | undefined> = {
+      overdue: 'red',
+      soon: 'yellow',
+      week: undefined,
+      later: undefined,
+      none: undefined,
+    }
+
+    // By default a TODO's links go to macOS open, so the person's signed-in browser (Slack, Notion, Google) has them;
+    // the linkOpener option sends them to terminal-browser instead.
+    const openInBrowser = (url: string) => {
+      void $.process
+        .run(['/usr/bin/open', url])
+        .then(result => {
+          if (result.exitCode !== 0) void $.ui.toast(`開けませんでした: ${url}`)
+        })
+        .catch(() => $.ui.toast(`開けませんでした: ${url}`))
+    }
+
+    const openLink = (url: string) => (linkOpener === 'terminal-browser' ? browse(url, url) : openInBrowser(url))
+
+    const todoRow = (r: (typeof todoRows)[number]) => {
+      const { t, title, urls, due, group } = r
+      const links = urls.map(u => ({ url: u, label: `↗${linkLabel(u)}` }))
+      const box = t.isDone ? '[x]' : '[ ]'
+      const id = ` ${t.id.padEnd(3)} `
+      const hasNote = !!t.note
+      const isOpen = openNote === t.id
+      const expand = () => update($, noteOpen, cur => (cur === t.id ? null : t.id))
+      const noteLabel = isOpen ? ' ▾メモ' : ' ▸メモ'
+      const tail =
+        links.reduce((n, l) => n + cells(l.label) + 1, 0) +
+        (due ? cells(due) + 2 : 0) +
+        (hasNote ? cells(noteLabel) : 0)
+      const room = Math.max(8, rowCells - cells(box) - cells(id) - tail)
+      const label = `${box}${id}${fit(title, room)}`
+
+      const row = (
+        <Box key={t.id} flexDirection="row" justifyContent="space-between">
+          {/* Only the checkbox completes a TODO; the title opens its details, so a look never marks it done. */}
+          <Box flexDirection="row">
+            <Button key={`${t.id}-check`} plain dimColor={t.isDone} label={box} onPress={() => toggle(t)} />
+            <Button
+              key={`${t.id}-title`}
+              plain
+              dimColor={t.isDone}
+              label={label.slice(box.length)}
+              onPress={expand}
+            />
+          </Box>
+          <Box flexDirection="row">
+            {hasNote && (
+              <Button
+                key={`${t.id}-note`}
+                plain
+                dimColor={!isOpen}
+                label={noteLabel}
+                onPress={expand}
+              />
+            )}
+            {links.map((l, i) => (
+              <Button
+                key={`${t.id}-l${i}`}
+                plain
+                dimColor
+                label={` ${l.label}`}
+                onPress={() => openLink(l.url)}
+              />
+            ))}
+            {due && !t.isDone && (
+              <Text color={DUE_COLOR[group]} dimColor={!DUE_COLOR[group]}>{`  ${due}`}</Text>
+            )}
+          </Box>
+        </Box>
+      )
+      if (!isOpen) return row
+
+      return (
+        <Box key={`${t.id}-wrap`} flexDirection="column">
+          {row}
+          <Box key={`${t.id}-notebody`} flexDirection="column" marginLeft={4} marginBottom={1}>
+            <Text dimColor>{title}</Text>
+            {hasNote ? (
+              t.note!.split('\n').map((line, i) => {
+                // A URL in a note is a button like the row's own links, so the note can be a jumping-off point.
+                const { title: text, urls: lineUrls } = splitLinks(line)
+                if (lineUrls.length === 0) return <Text key={`${t.id}-n${i}`}>{line || ' '}</Text>
+
+                return (
+                  <Box key={`${t.id}-n${i}`} flexDirection="row">
+                    {text && <Text>{`${text} `}</Text>}
+                    {lineUrls.map((u, j) => (
+                      <Button
+                        key={`${t.id}-n${i}-l${j}`}
+                        plain
+                        label={`↗${linkLabel(u)}`}
+                        onPress={() => openLink(u)}
+                      />
+                    ))}
+                  </Box>
+                )
+              })
+            ) : (
+              <Text key={`${t.id}-nonote`} dimColor>
+                メモはまだありません
+              </Text>
+            )}
+          </Box>
+        </Box>
+      )
     }
 
     const heading = (color: string, text: string) => (
@@ -548,7 +985,40 @@ export const register: Register = on => {
         </Box>
 
         <Box flexDirection="column">
-          {heading('blue', 'TODO')}
+          <Box flexDirection="row" justifyContent="space-between">
+            {heading('blue', 'TODO')}
+            <Box flexDirection="row" columnGap={2}>
+              <Button
+                key="todo-add-toggle"
+                plain
+                label={adding ? '× 閉じる' : '＋ 追加'}
+                onPress={() => update($, isAdding, v => !v)}
+              />
+              {doneCount > 0 && (
+                <Button
+                  key="todo-clear"
+                  plain
+                  dimColor
+                  label="完了を消す"
+                  onPress={() => setItems($, now => now.filter(one => !(one.kind === 'todo' && one.isDone)))}
+                />
+              )}
+            </Box>
+          </Box>
+          {adding && (
+            <Input
+              key="todo-add"
+              placeholder="【12/20】のように先頭に期限を書けます"
+              submitLabel="追加"
+              onSubmit={value =>
+                value.trim() &&
+                setItems($, now => [
+                  ...now,
+                  { id: nextId(now, 't'), kind: 'todo' as const, text: value.trim(), isDone: false },
+                ])
+              }
+            />
+          )}
           {todos.length > 0 && (
             <Progress
               label="完了"
@@ -559,36 +1029,20 @@ export const register: Register = on => {
             />
           )}
           {todos.length === 0 && <Text dimColor>  TODO はありません。</Text>}
-          {todoOrder.map(t => (
-            <Button
-              key={t.id}
-              plain
-              dimColor={t.isDone}
-              label={`${t.isDone ? '[x]' : '[ ]'} ${t.id}  ${fit(t.text, width)}`}
-              onPress={() => toggle(t)}
-            />
-          ))}
-          <Input
-            key="todo-add"
-            placeholder="TODO を追加"
-            submitLabel="追加"
-            onSubmit={value =>
-              value.trim() &&
-              update($, items, now => [
-                ...now,
-                { id: nextId(now, 't'), kind: 'todo' as const, text: value.trim(), isDone: false },
-              ])
-            }
-          />
-          {doneCount > 0 && (
-            <Button
-              key="todo-clear"
-              plain
-              dimColor
-              label="完了済みを消す"
-              onPress={() => update($, items, now => now.filter(one => !(one.kind === 'todo' && one.isDone)))}
-            />
-          )}
+          {[
+            ...GROUPS.map(g => ({ ...g, rows: todoRows.filter(r => !r.t.isDone && r.group === g.key) })),
+            { key: 'done', label: '完了', rows: todoRows.filter(r => r.t.isDone) },
+          ]
+            .filter(g => g.rows.length > 0)
+            .map(g => (
+              <Box key={`g-${g.key}`} flexDirection="column" marginTop={1}>
+                <Text>
+                  <Text dimColor>{g.label}</Text>
+                  <Text dimColor>{`  ${g.rows.length}`}</Text>
+                </Text>
+                {g.rows.map(todoRow)}
+              </Box>
+            ))}
         </Box>
 
         <Box flexDirection="column">
