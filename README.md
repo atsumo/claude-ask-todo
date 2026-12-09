@@ -30,7 +30,7 @@ claude plugin install ask-todo --marketplace atsumo/claude-ask-todo
   - **MADE**: artifacts Claude published and files it wrote. HTML files and artifacts get an image preview.
   - **SEEN**: files Claude read, pages it fetched and searches it ran.
 - **Band above the prompt**: the oldest open question with numbered choices. With the prompt empty, press `1`–`4` to answer without leaving the prompt. With only TODOs open, one line of counts. Nothing when there is nothing to show.
-- **Tools for Claude**: `mcp__ask-todo__ask` (a question with choices) and `mcp__ask-todo__todo` (add / done / remove / list).
+- **Tools for Claude**: `mcp__ask-todo__ask` (a question with choices) and `mcp__ask-todo__todo` (add / done / remove / list / note).
 - **Skill** `ask-todo`: when Claude should use the pane, and that it should keep working instead of waiting.
 
 MADE and SEEN are recorded by the mod itself from Claude's tool calls; Claude does not have to report them.
@@ -46,6 +46,7 @@ Both are looked up on your `PATH`.
 
 - Questions and TODOs belong to one session: a new session starts with an empty pane.
 - Previews are cached in `~/.cache/ask-todo/previews/`.
+- **TODO notes** are markdown files, one per TODO, in `$ASK_TODO_DIR/notes/<sessionId>/` (default `~/.cache/ask-todo`). The pane shows only a note's first line; **開く** opens the file and **＋メモ** makes an empty one. Claude's `note` action appends to it (`mode: "replace"` replaces it), and `list` gives each note's path, so you and Claude can both edit it. A note outlives its TODO; one untouched for 30 days that no running session points at is removed when a session starts. The `noteOpener` setting picks the command that opens a note: empty uses the OS's own (`open` on macOS, `xdg-open` on Linux), `{path}` is replaced by the file's path, else the path goes last (`code {path}`, `zed`).
 - Image previews need a terminal that draws images (kitty, Ghostty, iTerm2 and others). Elsewhere the row shows its text instead.
 - To make Claude use the pane every time, add a line like this to your `CLAUDE.md`: "Ask me decisions only I can make with the ask-todo pane, and keep working while you wait."
 

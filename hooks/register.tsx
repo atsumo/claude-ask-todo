@@ -233,6 +233,33 @@ async function migrateNotes($: EngineInterface) {
   }
 }
 
+// Notes are kept past their TODO and their session. One goes only when it has not changed for
+// 30 days and no live session file (nor this session) points at it. Anything unread: keep all.
+async function sweepNotes($: EngineInterface) {
+  if (!notesRoot) return
+  const dir = `${notesRoot}/notes`
+  const found = await $.process.run(['find', dir, '-name', '*.md', '-mtime', '+30'])
+  const old = found.stdout
+    .split('\n')
+    .map(line => line.trim())
+    .filter(line => line.startsWith(`${dir}/`) && line.endsWith('.md'))
+  if (old.length === 0) return
+  const kept = new Set((await read($, items)).map(one => one.notePath).filter(Boolean))
+  const sessions = `${notesRoot}/sessions`
+  const entries = await $.fs.list(sessions).catch(() => undefined)
+  if (!entries) return
+  for (const one of entries) {
+    if (one.kind !== 'file' || !one.name.endsWith('.json')) continue
+    const parsed = JSON.parse(await $.fs.read(`${sessions}/${one.name}`)) as { items?: Item[] }
+    for (const it of parsed.items ?? []) if (it.notePath) kept.add(it.notePath)
+  }
+  for (const path of old) {
+    if (kept.has(path)) continue
+    await $.process.run(['rm', '-f', path])
+    await $.process.run(['rmdir', dirOf(path)]).catch(() => undefined)
+  }
+}
+
 const baseName = (path: string) => path.replace(/\/+$/, '').split('/').pop() || path
 
 // Code pages: a local file rendered with highlight.js (assets/highlight, BSD-3-Clause) and line
@@ -503,6 +530,7 @@ export const register: Register = (on, options) => {
       },
     })
     await migrateNotes($).catch(() => undefined)
+    void sweepNotes($).catch(() => undefined)
 
     return next(e)
   })

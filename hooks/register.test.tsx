@@ -90,6 +90,7 @@ test('pressing a row opens it in terminal-browser, retrying with a browser key',
   on('process.run', (_: unknown, e: { readonly argv: readonly string[] }) => {
     if (e.argv[0] === 'printenv') return { value: ok('/home/me\n') }
     if (e.argv[0] === 'uname') return { value: ok('Darwin\n') }
+    if (e.argv[0] === 'find') return { value: ok() }
     runs.push([...e.argv])
     const isFirst = runs.length === 1
 
@@ -117,6 +118,7 @@ test('a code file opens as a highlighted page in terminal-browser, and a missing
   on('process.run', (_: unknown, e: { readonly argv: readonly string[] }) => {
     if (e.argv[0] === 'printenv') return { value: ok('/home/me\n') }
     if (e.argv[0] === 'uname') return { value: ok('Darwin\n') }
+    if (e.argv[0] === 'find') return { value: ok() }
     runs.push([...e.argv])
 
     return { value: ok() }
@@ -155,6 +157,7 @@ test('an html output is captured headless and previewed under its row', async ($
   on('process.run', (_: unknown, e: { readonly argv: readonly string[] }) => {
     if (e.argv[0] === 'printenv') return { value: ok('/home/me\n') }
     if (e.argv[0] === 'uname') return { value: ok('Darwin\n') }
+    if (e.argv[0] === 'find') return { value: ok() }
     runs.push([...e.argv])
 
     return { value: ok() }
@@ -234,6 +237,7 @@ test('a TODO row keeps its links out of the text, fits wide text on one line, an
   on('process.run', (_: unknown, e: { readonly argv: readonly string[] }) => {
     if (e.argv[0] === 'printenv') return { value: ok('/home/me\n') }
     if (e.argv[0] === 'uname') return { value: ok('Darwin\n') }
+    if (e.argv[0] === 'find') return { value: ok() }
     runs.push([...e.argv])
 
     return { value: ok() }
@@ -309,6 +313,7 @@ test('the linkOpener option sends TODO links to terminal-browser', { options: { 
   on('process.run', (_: unknown, e: { readonly argv: readonly string[] }) => {
     if (e.argv[0] === 'printenv') return { value: ok('/home/me\n') }
     if (e.argv[0] === 'uname') return { value: ok('Darwin\n') }
+    if (e.argv[0] === 'find') return { value: ok() }
     runs.push([...e.argv])
 
     return { value: ok() }
@@ -342,7 +347,7 @@ test('pressing a TODO title opens its details and only the checkbox completes it
 })
 
 // TODO notes are md files: a Map stands in for the disk, and runs records every command.
-const notesEngine = (on: any, opts: { home?: boolean; failOpen?: boolean } = {}) => {
+const notesEngine = (on: any, opts: { home?: boolean; failOpen?: boolean; found?: string } = {}) => {
   const files = new Map<string, string>()
   const runs: string[][] = []
   const toasts: string[] = []
@@ -376,6 +381,7 @@ const notesEngine = (on: any, opts: { home?: boolean; failOpen?: boolean } = {})
       files.delete(e.argv[2]!)
     }
     if (opts.failOpen && (cmd === '/usr/bin/open' || cmd === 'code')) return { value: { ...ok(), exitCode: 1 } }
+    if (cmd === 'find') return { value: ok(opts.found ?? '') }
 
     return { value: ok() }
   })
@@ -543,4 +549,15 @@ test('without a note folder, no memo buttons are drawn', async ($, on) => {
   expect(await ui.find({ type: 'Button', key: 't1-addnote' } as any)).toBeFalsy()
   expect(await ui.find({ type: 'Button', key: 't1-open' } as any)).toBeFalsy()
   await ui.unmount()
+})
+
+test('old notes nobody points at are swept at session start', async ($, on) => {
+  const root = '/home/me/.cache/ask-todo'
+  const { files, runs } = notesEngine(on, { found: `${root}/notes/old/a.md\n${root}/notes/live/b.md\n` })
+  files.set(`${root}/sessions/x.json`, JSON.stringify({ version: 1, items: [{ id: 't1', kind: 'todo', text: 'b', notePath: `${root}/notes/live/b.md`, isDone: false }] }))
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await settle(() => runs.some(r => r[0] === 'rm' && r[2] === `${root}/notes/old/a.md`))
+  expect(runs.find(r => r[0] === 'find')?.slice(1)).toEqual([`${root}/notes`, '-name', '*.md', '-mtime', '+30'])
+  expect(runs).toContainEqual(['rm', '-f', `${root}/notes/old/a.md`])
+  expect(runs.some(r => r[0] === 'rm' && r.includes(`${root}/notes/live/b.md`))).toBe(false)
 })
