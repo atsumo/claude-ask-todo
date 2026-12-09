@@ -17,6 +17,7 @@ Removed when the session ends.
   "sessionId": "f3c1…",          // Claude Code session id
   "rexSessionId": "session:01a1…", // REX_SESSION, when the session runs in Rex
   "rexBlockId": "block:01a1…",     // REX_BLOCK, the pane Claude runs in
+  "herdrPaneId": "w3:p2",          // HERDR_PANE_ID, when the session runs in herdr
   "label": "progos-exam",          // Rex session label, else the cwd's base name
   "cwd": "/Users/me/project",
   "updatedAt": 1796608534000,      // ms since epoch

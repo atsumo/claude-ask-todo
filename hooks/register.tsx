@@ -187,6 +187,7 @@ const hub = {
   cwd: '',
   rexSession: '',
   rexBlock: '',
+  herdrPane: '',
   label: '',
   sid: '',
   lastWrite: 0,
@@ -360,6 +361,7 @@ async function mirror($: EngineInterface) {
     sessionId: sid,
     ...(hub.rexSession ? { rexSessionId: hub.rexSession } : {}),
     ...(hub.rexBlock ? { rexBlockId: hub.rexBlock } : {}),
+    ...(hub.herdrPane ? { herdrPaneId: hub.herdrPane } : {}),
     label: hub.label || baseName(hub.cwd),
     cwd: hub.cwd,
     updatedAt: Date.now(),
@@ -500,6 +502,7 @@ export const register: Register = (on, options) => {
     hub.cwd = e.cwd
     hub.rexSession = await env('REX_SESSION')
     hub.rexBlock = await env('REX_BLOCK')
+    hub.herdrPane = await env('HERDR_PANE_ID')
     hub.sid = ''
     hub.lastWrite = 0
     keepSid = ''

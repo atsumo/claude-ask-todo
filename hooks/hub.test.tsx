@@ -2,10 +2,10 @@ import { expect, mock, test } from 'claude-code/testing'
 
 // The hub bridge: each change is mirrored to sessions/<id>.json, and an inbox request answers
 // the question as a press in the pane would.
-const setup = (on: any) => {
+const setup = (on: any, extraEnv: Record<string, string> = {}) => {
   const files = new Map<string, string>()
   const submitted: string[] = []
-  const env: Record<string, string> = { HOME: '/h', REX_SESSION: 'session:rx1', REX_BLOCK: 'block:b1' }
+  const env: Record<string, string> = { HOME: '/h', REX_SESSION: 'session:rx1', REX_BLOCK: 'block:b1', ...extraEnv }
 
   on('command.register', () => ({ value: { command: 'board' } }))
   on('tool.register', (_: unknown, e: { name: string }) => ({ value: { tool: `mcp__ask-todo__${e.name}` } }))
@@ -81,4 +81,18 @@ test('a question is mirrored, and an inbox answer answers it once', async ($, on
   const after = JSON.parse(files.get('/h/.cache/ask-todo/sessions/sid-1.json') ?? '{}')
   expect(after.items[0].isDone).toBe(true)
   expect(after.items[0].answer).toBe('いいえ')
+})
+
+test('inside herdr the session file carries the pane id', async ($, on) => {
+  const { files } = setup(on, { HERDR_PANE_ID: 'w3:p2' })
+  await $.session.start({ cwd: '/w/proj', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'mcp__ask-todo__todo', action: 'add', text: 'x' } as any)
+  expect(JSON.parse(files.get('/h/.cache/ask-todo/sessions/sid-1.json') ?? '{}').herdrPaneId).toBe('w3:p2')
+})
+
+test('outside herdr the session file has no pane id', async ($, on) => {
+  const { files } = setup(on)
+  await $.session.start({ cwd: '/w/proj', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'mcp__ask-todo__todo', action: 'add', text: 'x' } as any)
+  expect('herdrPaneId' in JSON.parse(files.get('/h/.cache/ask-todo/sessions/sid-1.json') ?? '{}')).toBe(false)
 })
