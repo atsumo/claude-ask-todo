@@ -89,6 +89,7 @@ test('pressing a row opens it in terminal-browser, retrying with a browser key',
   const runs: string[][] = []
   on('process.run', (_: unknown, e: { readonly argv: readonly string[] }) => {
     if (e.argv[0] === 'printenv') return { value: ok('/home/me\n') }
+    if (e.argv[0] === 'uname') return { value: ok('Darwin\n') }
     runs.push([...e.argv])
     const isFirst = runs.length === 1
 
@@ -115,6 +116,7 @@ test('a code file opens as a highlighted page in terminal-browser, and a missing
   const written = new Map<string, string>()
   on('process.run', (_: unknown, e: { readonly argv: readonly string[] }) => {
     if (e.argv[0] === 'printenv') return { value: ok('/home/me\n') }
+    if (e.argv[0] === 'uname') return { value: ok('Darwin\n') }
     runs.push([...e.argv])
 
     return { value: ok() }
@@ -152,6 +154,7 @@ test('an html output is captured headless and previewed under its row', async ($
   const runs: string[][] = []
   on('process.run', (_: unknown, e: { readonly argv: readonly string[] }) => {
     if (e.argv[0] === 'printenv') return { value: ok('/home/me\n') }
+    if (e.argv[0] === 'uname') return { value: ok('Darwin\n') }
     runs.push([...e.argv])
 
     return { value: ok() }
@@ -230,6 +233,7 @@ test('a TODO row keeps its links out of the text, fits wide text on one line, an
   const runs: string[][] = []
   on('process.run', (_: unknown, e: { readonly argv: readonly string[] }) => {
     if (e.argv[0] === 'printenv') return { value: ok('/home/me\n') }
+    if (e.argv[0] === 'uname') return { value: ok('Darwin\n') }
     runs.push([...e.argv])
 
     return { value: ok() }
@@ -304,6 +308,7 @@ test('the linkOpener option sends TODO links to terminal-browser', { options: { 
   const runs: string[][] = []
   on('process.run', (_: unknown, e: { readonly argv: readonly string[] }) => {
     if (e.argv[0] === 'printenv') return { value: ok('/home/me\n') }
+    if (e.argv[0] === 'uname') return { value: ok('Darwin\n') }
     runs.push([...e.argv])
 
     return { value: ok() }
@@ -317,31 +322,6 @@ test('the linkOpener option sends TODO links to terminal-browser', { options: { 
   await ui.unmount()
 })
 
-test('a TODO note stays folded until its memo button is pressed', async ($, on) => {
-  engine(on, [])
-  on('process.run', () => ({ value: ok('/home/me\n') }))
-  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
-  await $.tool.call({
-    tool: 'mcp__ask-todo__todo',
-    action: 'add',
-    text: 'PRD にコメント',
-    note: '1. スレを読む\n2. 懸念を3つ書く',
-  } as any)
-  await $.tool.call({ tool: 'mcp__ask-todo__todo', action: 'add', text: 'メモなし' } as any)
-  await $.tool.call({ tool: 'mcp__ask-todo__todo', action: 'note', id: 't2', note: '完了条件: 返信したら' } as any)
-
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Button', key: 't1-note' })).toBeTruthy()
-  expect(await ui.find({ type: 'Button', key: 't2-note' })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: /懸念を3つ書く/ })).toBeFalsy()
-  await ui.press({ key: 't1-note' })
-  expect(await ui.find({ type: 'Text', text: /懸念を3つ書く/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: /完了条件/ })).toBeFalsy()
-  await ui.press({ key: 't1-note' })
-  expect(await ui.find({ type: 'Text', text: /懸念を3つ書く/ })).toBeFalsy()
-  await ui.unmount()
-})
-
 test('pressing a TODO title opens its details and only the checkbox completes it', async ($, on) => {
   engine(on, [])
   on('process.run', () => ({ value: ok('/home/me\n') }))
@@ -350,31 +330,139 @@ test('pressing a TODO title opens its details and only the checkbox completes it
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await ui.press({ key: 't1-title' })
-  expect(await ui.find({ type: 'Text', text: /スレを読む/ })).toBeTruthy()
   expect(String(await $.tool.call({ tool: 'mcp__ask-todo__todo', action: 'list' } as any).then((r: any) => r.result))).toContain('t1')
   await ui.press({ key: 't1-check' })
   expect(String(await $.tool.call({ tool: 'mcp__ask-todo__todo', action: 'list' } as any).then((r: any) => r.result))).not.toContain('t1')
   await ui.unmount()
 })
 
-test('a URL in a TODO note is a link button', async ($, on) => {
-  engine(on, [])
+// TODO notes are md files: a Map stands in for the disk, and runs records every command.
+const notesEngine = (on: any, opts: { home?: boolean; failOpen?: boolean } = {}) => {
+  const files = new Map<string, string>()
   const runs: string[][] = []
-  on('process.run', (_: unknown, e: { argv: string[] }) => {
-    runs.push(e.argv)
+  const toasts: string[] = []
+  const session = { id: 's1' }
+  engine(on, [], toasts)
+  on('session.id', () => ({ value: session.id }))
+  on('fs.write', (_: unknown, e: { path: string; text: string }) => {
+    files.set(e.path, e.text)
 
-    return { value: ok('/home/me\n') }
+    return { value: undefined }
+  })
+  on('fs.read', (_: unknown, e: { path: string }) =>
+    files.has(e.path) ? { value: files.get(e.path) } : { error: 'missing' },
+  )
+  on('fs.exists', (_: unknown, e: { path: string }) => ({ value: files.has(e.path) }))
+  on('fs.list', (_: unknown, e: { path: string }) => ({
+    value: [...files.keys()]
+      .filter(p => p.startsWith(`${e.path}/`) && !p.slice(e.path.length + 1).includes('/'))
+      .map(p => ({ name: p.slice(e.path.length + 1), kind: 'file' })),
+  }))
+  on('process.run', (_: unknown, e: { readonly argv: readonly string[] }) => {
+    const [cmd, arg] = e.argv
+    if (cmd === 'printenv') {
+      return { value: arg === 'HOME' && opts.home !== false ? ok('/home/me\n') : { ...ok(), exitCode: 1 } }
+    }
+    if (cmd === 'uname') return { value: ok('Darwin\n') }
+    runs.push([...e.argv])
+    if (cmd === 'mv') {
+      const text = files.get(e.argv[2]!)
+      if (text !== undefined) files.set(e.argv[3]!, text)
+      files.delete(e.argv[2]!)
+    }
+    if (opts.failOpen && (cmd === '/usr/bin/open' || cmd === 'code')) return { value: { ...ok(), exitCode: 1 } }
+
+    return { value: ok() }
+  })
+
+  return { files, runs, toasts, session }
+}
+
+const todo = async ($: any, input: Record<string, unknown>) =>
+  String(((await $.tool.call({ tool: 'mcp__ask-todo__todo', ...input })) as any).result)
+const todoRaw = ($: any, input: Record<string, unknown>) => $.tool.call({ tool: 'mcp__ask-todo__todo', ...input })
+const notesOf = (files: Map<string, string>) =>
+  [...files.keys()].filter(p => p.startsWith('/home/me/.cache/ask-todo/notes/') && p.endsWith('.md'))
+
+test('a TODO note lives in a md file that Claude appends to', async ($, on) => {
+  const { files } = notesEngine(on)
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await todo($, { action: 'add', text: 'PRD にコメント', note: '1. スレを読む' })
+  const notes = notesOf(files)
+  expect(notes.length).toBe(1)
+  const path = notes[0]!
+  expect(path.startsWith('/home/me/.cache/ask-todo/notes/s1/')).toBe(true)
+  expect(path).not.toContain('/t1.md')
+  expect(files.get(path)).toBe('1. スレを読む')
+  expect(await todo($, { action: 'list' })).toContain(`📝 ${path}`)
+
+  files.set(path, '書き換えた')
+  await todo($, { action: 'note', id: 't1', note: '追記' })
+  expect(files.get(path)).toBe('書き換えた\n\n追記\n')
+  await todo($, { action: 'note', id: 't1', note: '全部', mode: 'replace' })
+  expect(files.get(path)).toBe('全部')
+  await todo($, { action: 'note', id: 't1', note: '' })
+  expect(files.get(path)).toBe('')
+  expect(await todo($, { action: 'list' })).toContain(`📝 ${path}`)
+})
+
+test('removing a TODO keeps its md file', async ($, on) => {
+  const { files } = notesEngine(on)
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await todo($, { action: 'add', text: 'a', note: 'メモ' })
+  const path = notesOf(files)[0]!
+  await todo($, { action: 'remove', id: 't1' })
+  expect(files.has(path)).toBe(true)
+})
+
+test('a reused TODO id gets a fresh note file', async ($, on) => {
+  const { files } = notesEngine(on)
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await todo($, { action: 'add', text: 'a', note: 'A' })
+  const first = notesOf(files)[0]!
+  await todo($, { action: 'remove', id: 't1' })
+  await todo($, { action: 'add', text: 'b', note: 'B' })
+  const listed = await todo($, { action: 'list' })
+  expect(listed).toContain('[t1]')
+  expect(listed).not.toContain(first)
+  expect(files.get(first)).toBe('A')
+  expect(notesOf(files).length).toBe(2)
+})
+
+test('a legacy note string moves to a file without losing the item', async ($, on) => {
+  const { files } = notesEngine(on)
+  // Items stored by the earlier build, under the same shape tag, until the first write.
+  const legacy = { shape: 'items-1', value: [{ id: 't1', kind: 'todo', text: 'x', note: '古いメモ', isDone: false }] }
+  on('state.get', async (_: unknown, e: { key: string }, next: any) => {
+    const got = await next(e)
+
+    return e.key === 'items' && !got.value?.version ? { value: { version: 0, value: legacy } } : got
   })
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
-  await $.tool.call({
-    tool: 'mcp__ask-todo__todo',
-    action: 'add',
-    text: 'アジェンダにコメント',
-    note: 'アジェンダ: https://docs.google.com/document/d/abc/edit',
-  } as any)
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await ui.press({ key: 't1-title' })
-  await ui.press({ key: 't1-n0-l0' })
-  expect(runs.some(r => r.join(' ') === '/usr/bin/open https://docs.google.com/document/d/abc/edit')).toBe(true)
-  await ui.unmount()
+  const listed = await todo($, { action: 'list' })
+  expect(listed).toContain('[t1]')
+  expect(listed).toContain('📝 /home/me/.cache/ask-todo/notes/')
+  expect(notesOf(files).map(p => files.get(p))).toEqual(['古いメモ'])
+})
+
+test('the note path stays fixed across a session id change', async ($, on) => {
+  const { files, session } = notesEngine(on)
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await todo($, { action: 'add', text: 'a', note: '最初' })
+  session.id = 's2'
+  await todo($, { action: 'note', id: 't1', note: '追記' })
+  const notes = notesOf(files)
+  expect(notes.length).toBe(1)
+  expect(notes[0]!.startsWith('/home/me/.cache/ask-todo/notes/s1/')).toBe(true)
+  expect(files.get(notes[0]!)).toBe('最初\n\n追記\n')
+})
+
+test('without a home or ASK_TODO_DIR, note is refused and add still works', async ($, on) => {
+  const { files } = notesEngine(on, { home: false })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  expect(await todo($, { action: 'add', text: 'a', note: 'x' })).toContain('t1')
+  expect(await todo($, { action: 'list' })).toContain('[t1] TODO: a')
+  expect([...files.keys()].some(p => p.endsWith('.md'))).toBe(false)
+  const refused = (await todoRaw($, { action: 'note', id: 't1', note: 'y' })) as any
+  expect(String(refused.deny)).toContain('メモの置き場がありません')
 })

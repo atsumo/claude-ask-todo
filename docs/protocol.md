@@ -29,6 +29,7 @@ Removed when the session ends.
       "recommended": "…",          // optional
       "choices": ["A", "B"],       // optional, questions only
       "answer": "A",               // set once answered
+      "notePath": "/Users/me/.cache/ask-todo/notes/f3c1…/mfx2k1-0a9z.md", // optional, todos only: the markdown note
       "isDone": false,
       "createdAt": 1796608500000   // optional, ms
     }
@@ -39,6 +40,9 @@ Removed when the session ends.
 - A file whose `updatedAt` is more than 120 seconds old belongs to a session that is gone (it
   crashed or was killed): the hub hides it.
 - A file with an unknown `version` is skipped.
+- `notePath` is fixed when the note is first made and does not follow a `/clear`'s new session
+  id. The file outlives the item; the mod sweeps notes untouched for 30 days that no live
+  session file points at.
 
 ## inbox/<sessionId>/<ms>-<rand>.json
 

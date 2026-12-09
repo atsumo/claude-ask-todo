@@ -2,7 +2,10 @@ export type Item = {
   id: string
   kind: 'question' | 'todo'
   text: string
+  /** Read only: a note kept as a string by an earlier build, moved to its file at load. */
   note?: string
+  /** The TODO's markdown note, fixed when the note is first made. */
+  notePath?: string
   context?: string
   recommended?: string
   choices?: string[]

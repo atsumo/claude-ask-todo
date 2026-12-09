@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Item, Resource, ResourceKind } from '../types'
+import { appendNote, newNoteId, notePathFor } from './notes'
 
 const PANE = 'ask-todo'
 const TITLE = '確認・TODO'
@@ -65,7 +66,7 @@ const summary = (list: Item[]) => {
     .map(one =>
       one.kind === 'question'
         ? `[${one.id}] 確認: ${one.text}`
-        : `[${one.id}] TODO: ${one.text}${one.note ? ' 📝' : ''}`,
+        : `[${one.id}] TODO: ${one.text}${one.notePath ? ` 📝 ${one.notePath}` : one.note ? ' 📝' : ''}`,
     )
     .join('\n')
 }
@@ -190,6 +191,46 @@ const hub = {
   sid: '',
   lastWrite: 0,
   polling: false,
+}
+
+// TODO notes: one md file each under <root>/notes/<sessionId>/, root as the hub's even with
+// the hub off. Empty when neither $ASK_TODO_DIR nor $HOME can be read: then there are no notes.
+let notesRoot = ''
+let platform = ''
+
+const dirOf = (path: string) => path.slice(0, path.lastIndexOf('/'))
+
+// The TODO's note file, made empty (or with text) the first time. Its path is fixed on the
+// item then: a /clear changes the session id, and the note must stay where it was written.
+async function ensureNote($: EngineInterface, item: Item, text = ''): Promise<string | undefined> {
+  if (item.notePath) return item.notePath
+  if (!notesRoot) return undefined
+  const sid = (await $.session.id().catch(() => '')) || 'session'
+  const path = notePathFor(notesRoot, sid, newNoteId(Date.now(), Math.random))
+  await $.process.run(['mkdir', '-p', dirOf(path)])
+  await $.fs.write(path, text)
+  await setItems($, now => now.map(one => (one.id === item.id ? { ...one, notePath: path } : one)))
+
+  return path
+}
+
+// Items from the build that kept a note as a string: write each to its file and drop the string.
+async function migrateNotes($: EngineInterface) {
+  if (!notesRoot) return
+  for (const one of await read($, items)) {
+    if (one.kind !== 'todo' || typeof one.note !== 'string') continue
+    const path = one.notePath ?? (await ensureNote($, one, one.note))
+    if (!path) return
+    if (one.notePath) await $.fs.write(path, appendNote(await $.fs.read(path).catch(() => ''), one.note))
+    await setItems($, now =>
+      now.map(it => {
+        if (it.id !== one.id) return it
+        const { note: _, ...rest } = it
+
+        return { ...rest, notePath: path }
+      }),
+    )
+  }
 }
 
 const baseName = (path: string) => path.replace(/\/+$/, '').split('/').pop() || path
@@ -386,6 +427,9 @@ export const register: Register = (on, options) => {
     }
     const root = (await env('ASK_TODO_DIR')) || (home?.exitCode === 0 ? `${home.stdout.trim()}/.cache/ask-todo` : '')
     hub.root = (await env('ASK_TODO_HUB')) === '0' ? '' : root
+    notesRoot = root
+    const uname = await $.process.run(['uname', '-s']).catch(() => undefined)
+    platform = uname?.exitCode === 0 ? uname.stdout.trim().toLowerCase() : ''
     hub.cwd = e.cwd
     hub.rexSession = await env('REX_SESSION')
     hub.rexBlock = await env('REX_BLOCK')
@@ -435,7 +479,9 @@ export const register: Register = (on, options) => {
         '「確認・TODO」ペインの項目を操作する。' +
         'add: ユーザーがやる必要のある作業（手動ログイン、レビュー、外部への連絡など）や、後回しにした作業を追加。' +
         'done: id の TODO を完了、または確認を取り下げる。remove: id を削除。list: 未解決の一覧を返す。' +
-        'note: id の TODO にメモ（背景・進め方の手順・完了条件・下書きなど）を付ける／書き換える。add でも note を同時に渡せる。',
+        'note: id の TODO のメモ（markdown ファイル。背景・進め方の手順・完了条件・下書きなど）に書き足す。' +
+        'mode=replace で置き換え、空文字で中身を空にする。add でも note を同時に渡せる。' +
+        'list に出るメモのパスを Read / Edit で直接読んで直してもよい。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -443,13 +489,19 @@ export const register: Register = (on, options) => {
           text: { type: 'string', description: 'add のときの内容' },
           note: {
             type: 'string',
-            description: 'add / note のときのメモ。行を押すと展開される。改行可。空文字で消す',
+            description: 'add / note のときのメモ（markdown）。改行可。空文字で中身を空にする',
+          },
+          mode: {
+            type: 'string',
+            enum: ['append', 'replace'],
+            description: 'note のとき。append（既定）は書き足す、replace は置き換える',
           },
           id: { type: 'string', description: 'done / remove の対象 (q1, t2 など)' },
         },
         required: ['action'],
       },
     })
+    await migrateNotes($).catch(() => undefined)
 
     return next(e)
   })
@@ -562,41 +614,40 @@ export const register: Register = (on, options) => {
   })
 
   on('tool.call', { tool: 'mcp__ask-todo__todo' }, async ($, e) => {
-    const input = e as unknown as { action?: string; text?: string; id?: string; note?: string }
+    const input = e as unknown as { action?: string; text?: string; id?: string; note?: string; mode?: string }
+    await migrateNotes($).catch(() => undefined)
     const list = await read($, items)
     if (input.action === 'add') {
       if (!input.text) return { deny: 'add には text が必要です' }
       const id = nextId(list, 't')
-      await setItems($, now => [
-        ...now,
-        {
-          id,
-          kind: 'todo' as const,
-          text: input.text!,
-          ...(input.note?.trim() ? { note: input.note.trim() } : {}),
-          isDone: false,
-          createdAt: Date.now(),
-        },
-      ])
+      const item: Item = { id, kind: 'todo', text: input.text, isDone: false, createdAt: Date.now() }
+      await setItems($, now => [...now, item])
+      const note = input.note?.trim()
+      const path = note ? await ensureNote($, item, note).catch(() => undefined) : undefined
       void $.ui.open({ id: PANE, title: TITLE })
+      const lost = note && !path ? '（メモの置き場がないため、メモは保存していません）' : ''
 
-      return { result: `TODO ${id} を追加しました。\n${summary(await read($, items))}` }
+      return { result: `TODO ${id} を追加しました。${lost}\n${summary(await read($, items))}` }
     }
     if (input.action === 'note') {
-      if (!list.some(one => one.id === input.id && one.kind === 'todo')) {
-        return { deny: `TODO ${input.id} は見つかりません。\n${summary(list)}` }
+      const item = list.find(one => one.id === input.id && one.kind === 'todo')
+      if (!item) return { deny: `TODO ${input.id} は見つかりません。\n${summary(list)}` }
+      if (!notesRoot && !item.notePath) {
+        return { deny: 'メモの置き場がありません（$ASK_TODO_DIR も $HOME も読めませんでした）。' }
       }
-      const note = input.note?.trim()
-      await setItems($, now =>
-        now.map(one => {
-          if (one.id !== input.id) return one
-          const { note: _, ...rest } = one
+      const path = await ensureNote($, item)
+      if (!path) return { deny: 'メモの置き場がありません（$ASK_TODO_DIR も $HOME も読めませんでした）。' }
+      const add = input.note ?? ''
+      // Read the file again first: the person may have just edited it.
+      const text = !add.trim()
+        ? ''
+        : input.mode === 'replace'
+          ? add
+          : appendNote(await $.fs.read(path).catch(() => ''), add)
+      await $.fs.write(path, text)
+      const did = !add.trim() ? '空にしました' : input.mode === 'replace' ? '置き換えました' : '書き足しました'
 
-          return note ? { ...rest, note } : rest
-        }),
-      )
-
-      return { result: `${input.id} のメモを${note ? '更新' : '消去'}しました。` }
+      return { result: `${input.id} のメモ（${path}）を${did}。` }
     }
     if (input.action === 'done' || input.action === 'remove') {
       if (!list.some(one => one.id === input.id)) {
