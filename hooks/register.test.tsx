@@ -347,7 +347,8 @@ test('pressing a TODO title opens its details and only the checkbox completes it
 })
 
 // TODO notes are md files: a Map stands in for the disk, and runs records every command.
-const notesEngine = (on: any, opts: { home?: boolean; failOpen?: boolean; found?: string } = {}) => {
+type NotesOpts = { home?: boolean; failOpen?: boolean; found?: string; env?: Record<string, string>; herdr?: 'ok' | 'fail' }
+const notesEngine = (on: any, opts: NotesOpts = {}) => {
   const files = new Map<string, string>()
   const runs: string[][] = []
   const toasts: string[] = []
@@ -372,7 +373,9 @@ const notesEngine = (on: any, opts: { home?: boolean; failOpen?: boolean; found?
   on('process.run', (_: unknown, e: { readonly argv: readonly string[] }) => {
     const [cmd, arg] = e.argv
     if (cmd === 'printenv') {
-      return { value: arg === 'HOME' && opts.home !== false ? ok('/home/me\n') : { ...ok(), exitCode: 1 } }
+      const env: Record<string, string> = { ...(opts.home === false ? {} : { HOME: '/home/me' }), ...opts.env }
+
+      return { value: env[arg!] ? ok(`${env[arg!]}\n`) : { ...ok(), exitCode: 1 } }
     }
     if (cmd === 'uname') return { value: ok('Darwin\n') }
     runs.push([...e.argv])
@@ -383,6 +386,10 @@ const notesEngine = (on: any, opts: { home?: boolean; failOpen?: boolean; found?
     }
     if (opts.failOpen && (cmd === '/usr/bin/open' || cmd === 'code')) return { value: { ...ok(), exitCode: 1 } }
     if (cmd === 'find') return { value: ok(opts.found ?? '') }
+    if (cmd === 'herdr') {
+      if (opts.herdr !== 'ok') return { value: { ...ok(), exitCode: 1, stderr: 'not in herdr' } }
+      if (e.argv[2] === 'split') return { value: ok('{"id":"x","result":{"pane":{"pane_id":"1-3","workspace_id":"1"}}}\n') }
+    }
 
     return { value: ok() }
   })
@@ -619,4 +626,75 @@ test('a blank append leaves the note alone, and an unreadable note is not overwr
   const refused = (await todoRaw($, { action: 'note', id: 't1', note: '追記' })) as any
   expect(String(refused.deny)).toContain('読めません')
   expect(files.get(path)).toBe('書いたこと')
+})
+
+const SPLIT = ['herdr', 'pane', 'split', '--current', '--direction', 'right', '--focus']
+
+test('noteOpener pane splits a herdr pane and opens the note in the editor there', { options: { noteOpener: 'pane' } }, async ($, on) => {
+  const { files, runs } = notesEngine(on, { env: { HERDR_ENV: '1' }, herdr: 'ok' })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await todo($, { action: 'add', text: 'a', note: 'メモ' })
+  const path = notesOf(files)[0]!
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 't1-open' })
+  await settle(() => runs.some(r => r[2] === 'run'))
+  expect(runs).toContainEqual(SPLIT)
+  expect(runs).toContainEqual(['herdr', 'pane', 'run', '1-3', `nano '${path}'; exit`])
+  expect(runs.some(r => r[0] === '/usr/bin/open')).toBe(false)
+  await ui.unmount()
+})
+
+test('the pane editor is noteEditor, else $EDITOR, else nano', { options: { noteOpener: 'pane', noteEditor: 'vim -n' } }, async ($, on) => {
+  const { files, runs } = notesEngine(on, { env: { HERDR_ENV: '1', EDITOR: 'hx' }, herdr: 'ok' })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await todo($, { action: 'add', text: 'a', note: 'メモ' })
+  const path = notesOf(files)[0]!
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 't1-open' })
+  await settle(() => runs.some(r => r[2] === 'run'))
+  expect(runs).toContainEqual(['herdr', 'pane', 'run', '1-3', `vim -n '${path}'; exit`])
+  await ui.unmount()
+})
+
+test('without noteEditor the pane editor is $EDITOR', { options: { noteOpener: 'pane' } }, async ($, on) => {
+  const { files, runs } = notesEngine(on, { env: { HERDR_ENV: '1', EDITOR: 'hx' }, herdr: 'ok' })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await todo($, { action: 'add', text: 'a', note: 'メモ' })
+  const path = notesOf(files)[0]!
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 't1-open' })
+  await settle(() => runs.some(r => r[2] === 'run'))
+  expect(runs).toContainEqual(['herdr', 'pane', 'run', '1-3', `hx '${path}'; exit`])
+  await ui.unmount()
+})
+
+test('noteOpener pane outside herdr opens with the OS opener', { options: { noteOpener: 'pane' } }, async ($, on) => {
+  const { files, runs } = notesEngine(on, { herdr: 'ok' })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await todo($, { action: 'add', text: 'a', note: 'メモ' })
+  const path = notesOf(files)[0]!
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 't1-open' })
+  await settle(() => runs.some(r => r[0] === '/usr/bin/open'))
+  expect(runs).toContainEqual(['/usr/bin/open', path])
+  expect(runs.some(r => r[0] === 'herdr')).toBe(false)
+  await ui.unmount()
+})
+
+test('a failed herdr split falls back to the OS opener', { options: { noteOpener: 'pane' } }, async ($, on) => {
+  const { files, runs } = notesEngine(on, { env: { HERDR_ENV: '1' }, herdr: 'fail' })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await todo($, { action: 'add', text: 'a', note: 'メモ' })
+  const path = notesOf(files)[0]!
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 't1-open' })
+  await settle(() => runs.some(r => r[0] === '/usr/bin/open'))
+  expect(runs).toContainEqual(SPLIT)
+  expect(runs).toContainEqual(['/usr/bin/open', path])
+  await ui.unmount()
 })

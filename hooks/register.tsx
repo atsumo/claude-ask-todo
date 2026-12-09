@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Item, Resource, ResourceKind } from '../types'
-import { appendNote, firstLine, newNoteId, notePathFor, openerArgv } from './notes'
+import { appendNote, firstLine, newNoteId, notePathFor, openerArgv, shellQuote } from './notes'
 
 const PANE = 'ask-todo'
 const TITLE = '確認・TODO'
@@ -197,6 +197,9 @@ const hub = {
 // the hub off. Empty when neither $ASK_TODO_DIR nor $HOME can be read: then there are no notes.
 let notesRoot = ''
 let platform = ''
+// noteOpener "pane": inside herdr (HERDR_ENV=1) a note opens in a TUI editor in a split beside.
+let isHerdr = false
+let envEditor = ''
 
 const dirOf = (path: string) => path.slice(0, path.lastIndexOf('/'))
 
@@ -446,6 +449,7 @@ function capture($: EngineInterface, target: string, source: string) {
 export const register: Register = (on, options) => {
   const linkOpener = options.linkOpener === 'terminal-browser' ? 'terminal-browser' : 'browser'
   const noteOpener = typeof options.noteOpener === 'string' ? options.noteOpener : ''
+  const noteEditor = typeof options.noteEditor === 'string' ? options.noteEditor.trim() : ''
   let cwd = ''
   on('session.start', async ($, e, next) => {
     cwd = e.cwd
@@ -459,6 +463,8 @@ export const register: Register = (on, options) => {
     const root = (await env('ASK_TODO_DIR')) || (home?.exitCode === 0 ? `${home.stdout.trim()}/.cache/ask-todo` : '')
     hub.root = (await env('ASK_TODO_HUB')) === '0' ? '' : root
     notesRoot = root
+    isHerdr = (await env('HERDR_ENV')) === '1'
+    envEditor = await env('EDITOR')
     const uname = await $.process.run(['uname', '-s']).catch(() => undefined)
     platform = uname?.exitCode === 0 ? uname.stdout.trim().toLowerCase() : ''
     hub.cwd = e.cwd
@@ -857,13 +863,37 @@ export const register: Register = (on, options) => {
     const openLink = (url: string) => (linkOpener === 'terminal-browser' ? browse(url, url) : openInBrowser(url))
 
     // A note opens in the person's editor (the noteOpener option), else the OS's own opener.
-    const openNoteFile = (path: string) =>
-      $.process
-        .run(openerArgv(noteOpener, path, platform))
+    // "pane": a herdr split to the right runs the editor and closes when the editor exits.
+    const openInPane = async (path: string) => {
+      if (!isHerdr) return false
+      const split = await $.process
+        .run(['herdr', 'pane', 'split', '--current', '--direction', 'right', '--focus'])
+        .catch(() => undefined)
+      if (split?.exitCode !== 0) return false
+      let pane = ''
+      try {
+        pane = String((JSON.parse(split.stdout) as { result?: { pane?: { pane_id?: string } } }).result?.pane?.pane_id ?? '')
+      } catch {
+        return false
+      }
+      if (!pane) return false
+      const editor = noteEditor || envEditor || 'nano'
+      const ran = await $.process
+        .run(['herdr', 'pane', 'run', pane, `${editor} ${shellQuote(path)}; exit`])
+        .catch(() => undefined)
+
+      return ran?.exitCode === 0
+    }
+    const isPane = noteOpener.trim() === 'pane'
+    const openNoteFile = async (path: string) => {
+      if (isPane && (await openInPane(path))) return
+      await $.process
+        .run(openerArgv(isPane ? '' : noteOpener, path, platform))
         .then(result => {
           if (result.exitCode !== 0) void $.ui.toast(`開けませんでした: ${path}`)
         })
         .catch(() => $.ui.toast(`開けませんでした: ${path}`))
+    }
     const addNote = (t: Item) => {
       // An earlier build's note string may still sit on the item (a mid-session update): move it first.
       void migrateNotes($)

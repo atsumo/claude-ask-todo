@@ -35,3 +35,6 @@ export const openerArgv = (opener: string, path: string, platform: string) => {
 
 export const appendNote = (current: string, add: string) =>
   current.trim() ? `${current.trimEnd()}\n\n${add.trim()}\n` : add
+
+// One sh word: the text in single quotes, each ' in it closed, escaped and reopened.
+export const shellQuote = (text: string) => `'${text.split("'").join("'\\''")}'`

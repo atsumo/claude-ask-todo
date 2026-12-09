@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { appendNote, firstLine, newNoteId, notePathFor, openerArgv } from './notes'
+import { appendNote, firstLine, newNoteId, notePathFor, openerArgv, shellQuote } from './notes'
 
 test('note helpers', async () => {
   expect(newNoteId(0, () => 0)).not.toBe(newNoteId(0, () => 0.5))
@@ -13,4 +13,9 @@ test('note helpers', async () => {
   expect(openerArgv('zed', '/a.md', 'darwin')).toEqual(['zed', '/a.md'])
   expect(appendNote('', '追記')).toBe('追記')
   expect(appendNote('元\n\n', '追記')).toBe('元\n\n追記\n')
+})
+
+test('shellQuote wraps a path in single quotes for sh', async () => {
+  expect(shellQuote('/a b.md')).toBe("'/a b.md'")
+  expect(shellQuote("/it's.md")).toBe("'/it'\\''s.md'")
 })
