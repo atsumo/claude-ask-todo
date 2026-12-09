@@ -1,0 +1,24 @@
+{
+  "name": "orchestrator",
+  "version": "0.1.0",
+  "description": "全セッションの未回答の確認と未完了の TODO を1つのペインに並べ、その場で答え・完了できるようにする",
+  "types": "./types/index.d.ts",
+  "license": "MIT",
+  "author": {
+    "name": "atsumo"
+  },
+  "userConfig": {
+    "noteOpener": {
+      "type": "string",
+      "title": "TODO のメモを開くコマンド",
+      "description": "ask-todo の noteOpener と同じ。空なら OS の「開く」。pane なら herdr のペインを右に分けて TUI エディタ（noteEditor）で開く。それ以外はコマンドで、{path} がメモのパスに置き換わる（例: code {path}）",
+      "default": ""
+    },
+    "noteEditor": {
+      "type": "string",
+      "title": "ペインで開くときのエディタ",
+      "description": "noteOpener が pane のときのエディタ。空なら $EDITOR、それも空なら nano",
+      "default": ""
+    }
+  }
+}
