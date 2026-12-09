@@ -252,6 +252,7 @@ async function sweepNotes($: EngineInterface) {
     if (one.kind !== 'file' || !one.name.endsWith('.json')) continue
     const parsed = JSON.parse(await $.fs.read(`${sessions}/${one.name}`)) as { items?: Item[] }
     for (const it of parsed.items ?? []) if (it.notePath) kept.add(it.notePath)
+    for (const path of (parsed as { notePaths?: string[] }).notePaths ?? []) kept.add(path)
   }
   for (const path of old) {
     if (kept.has(path)) continue
@@ -353,6 +354,8 @@ async function mirror($: EngineInterface) {
     cwd: hub.cwd,
     updatedAt: Date.now(),
     items: [...open, ...done],
+    // Every note this session holds, done TODOs past the last ten too, so no sweep takes one.
+    notePaths: list.map(one => one.notePath).filter(Boolean),
   })
   await $.fs.write(`${file}.tmp`, body)
   await $.process.run(['mv', '-f', `${file}.tmp`, file])
@@ -667,14 +670,20 @@ export const register: Register = (on, options) => {
       const path = await ensureNote($, item)
       if (!path) return { deny: 'メモの置き場がありません（$ASK_TODO_DIR も $HOME も読めませんでした）。' }
       const add = input.note ?? ''
-      // Read the file again first: the person may have just edited it.
-      const text = !add.trim()
-        ? ''
-        : input.mode === 'replace'
-          ? add
-          : appendNote(await $.fs.read(path).catch(() => ''), add)
+      if (add && !add.trim() && input.mode !== 'replace') {
+        return { result: `${input.id} のメモ（${path}）に書き足すものがありません。` }
+      }
+      let text = add
+      if (add && input.mode !== 'replace') {
+        // Read the file again first: the person may have just edited it.
+        const current = await $.fs.read(path).catch(() => undefined)
+        if (current === undefined && (await $.fs.exists(path).catch(() => true))) {
+          return { deny: `メモ ${path} が読めません。上書きしないよう、書き足しをやめました。` }
+        }
+        text = appendNote(current ?? '', add)
+      }
       await $.fs.write(path, text)
-      const did = !add.trim() ? '空にしました' : input.mode === 'replace' ? '置き換えました' : '書き足しました'
+      const did = !add ? '空にしました' : input.mode === 'replace' ? '置き換えました' : '書き足しました'
 
       return { result: `${input.id} のメモ（${path}）を${did}。` }
     }
@@ -856,7 +865,11 @@ export const register: Register = (on, options) => {
         })
         .catch(() => $.ui.toast(`開けませんでした: ${path}`))
     const addNote = (t: Item) => {
-      void ensureNote($, t)
+      // An earlier build's note string may still sit on the item (a mid-session update): move it first.
+      void migrateNotes($)
+        .catch(() => undefined)
+        .then(() => read($, items))
+        .then(now => ensureNote($, now.find(one => one.id === t.id) ?? t))
         .then(path => (path ? openNoteFile(path) : $.ui.toast('メモの置き場がありません')))
         .catch(() => $.ui.toast('メモを作れませんでした'))
     }

@@ -20,6 +20,7 @@ Removed when the session ends.
   "label": "progos-exam",          // Rex session label, else the cwd's base name
   "cwd": "/Users/me/project",
   "updatedAt": 1796608534000,      // ms since epoch
+  "notePaths": ["/Users/me/.cache/ask-todo/notes/f3c1…/mfx2k1-0a9z.md"], // every note the session holds, done TODOs included
   "items": [
     {
       "id": "q2",
@@ -42,7 +43,7 @@ Removed when the session ends.
 - A file with an unknown `version` is skipped.
 - `notePath` is fixed when the note is first made and does not follow a `/clear`'s new session
   id. The file outlives the item; the mod sweeps notes untouched for 30 days that no live
-  session file points at.
+  session file points at (through an item's `notePath` or the file's `notePaths`).
 
 ## inbox/<sessionId>/<ms>-<rand>.json
 

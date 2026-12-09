@@ -352,6 +352,7 @@ const notesEngine = (on: any, opts: { home?: boolean; failOpen?: boolean; found?
   const runs: string[][] = []
   const toasts: string[] = []
   const session = { id: 's1' }
+  const failRead = new Set<string>()
   engine(on, [], toasts)
   on('session.id', () => ({ value: session.id }))
   on('fs.write', (_: unknown, e: { path: string; text: string }) => {
@@ -360,7 +361,7 @@ const notesEngine = (on: any, opts: { home?: boolean; failOpen?: boolean; found?
     return { value: undefined }
   })
   on('fs.read', (_: unknown, e: { path: string }) =>
-    files.has(e.path) ? { value: files.get(e.path) } : { error: 'missing' },
+    files.has(e.path) && !failRead.has(e.path) ? { value: files.get(e.path) } : { deny: 'missing' },
   )
   on('fs.exists', (_: unknown, e: { path: string }) => ({ value: files.has(e.path) }))
   on('fs.list', (_: unknown, e: { path: string }) => ({
@@ -386,7 +387,7 @@ const notesEngine = (on: any, opts: { home?: boolean; failOpen?: boolean; found?
     return { value: ok() }
   })
 
-  return { files, runs, toasts, session }
+  return { files, runs, toasts, session, failRead }
 }
 
 const todo = async ($: any, input: Record<string, unknown>) =>
@@ -556,8 +557,66 @@ test('old notes nobody points at are swept at session start', async ($, on) => {
   const { files, runs } = notesEngine(on, { found: `${root}/notes/old/a.md\n${root}/notes/live/b.md\n` })
   files.set(`${root}/sessions/x.json`, JSON.stringify({ version: 1, items: [{ id: 't1', kind: 'todo', text: 'b', notePath: `${root}/notes/live/b.md`, isDone: false }] }))
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
-  await settle(() => runs.some(r => r[0] === 'rm' && r[2] === `${root}/notes/old/a.md`))
+  // Wait the sweep out: it rm's a.md before it would get to b.md.
+  await settle(() => runs.filter(r => r[0] === 'rmdir').length >= 2)
   expect(runs.find(r => r[0] === 'find')?.slice(1)).toEqual([`${root}/notes`, '-name', '*.md', '-mtime', '+30'])
   expect(runs).toContainEqual(['rm', '-f', `${root}/notes/old/a.md`])
   expect(runs.some(r => r[0] === 'rm' && r.includes(`${root}/notes/live/b.md`))).toBe(false)
+})
+
+test('a legacy note that shows up mid-session goes to its file when +memo is pressed', async ($, on) => {
+  const { files, runs } = notesEngine(on)
+  const legacy = { shape: 'items-1', value: [{ id: 't1', kind: 'todo', text: 'x', note: '古いメモ', isDone: false }] }
+  let isUpdated = false
+  on('state.get', async (_: unknown, e: { key: string }, next: any) => {
+    const got = await next(e)
+
+    return isUpdated && e.key === 'items' && !got.value?.version ? { value: { version: 0, value: legacy } } : got
+  })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  isUpdated = true
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 't1-addnote' })
+  await settle(() => runs.some(r => r[0] === '/usr/bin/open'))
+  const notes = notesOf(files)
+  expect(notes.map(p => files.get(p))).toEqual(['古いメモ'])
+  expect(runs).toContainEqual(['/usr/bin/open', notes[0]!])
+  await ui.unmount()
+})
+
+test('the session file names every note path, done TODOs past the last ten included', async ($, on) => {
+  const { files } = notesEngine(on)
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await todo($, { action: 'add', text: 'first', note: 'メモ' })
+  const path = notesOf(files)[0]!
+  for (let i = 0; i < 11; i++) await todo($, { action: 'add', text: `n${i}` })
+  for (let i = 1; i <= 12; i++) await todo($, { action: 'done', id: `t${i}` })
+  const body = JSON.parse(files.get('/home/me/.cache/ask-todo/sessions/s1.json')!)
+  expect(body.items.some((one: any) => one.notePath === path)).toBe(false)
+  expect(body.notePaths).toContain(path)
+})
+
+test('the sweep keeps notes a session file lists in notePaths', async ($, on) => {
+  const root = '/home/me/.cache/ask-todo'
+  const { files, runs } = notesEngine(on, { found: `${root}/notes/old/a.md\n${root}/notes/live/b.md\n` })
+  files.set(`${root}/sessions/x.json`, JSON.stringify({ version: 1, items: [], notePaths: [`${root}/notes/live/b.md`] }))
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  // Wait the sweep out: it rm's a.md before it would get to b.md.
+  await settle(() => runs.filter(r => r[0] === 'rmdir').length >= 2)
+  expect(runs).toContainEqual(['rm', '-f', `${root}/notes/old/a.md`])
+  expect(runs.some(r => r[0] === 'rm' && r.includes(`${root}/notes/live/b.md`))).toBe(false)
+})
+
+test('a blank append leaves the note alone, and an unreadable note is not overwritten', async ($, on) => {
+  const { files, failRead } = notesEngine(on)
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await todo($, { action: 'add', text: 'a', note: '書いたこと' })
+  const path = notesOf(files)[0]!
+  await todo($, { action: 'note', id: 't1', note: '\n' })
+  expect(files.get(path)).toBe('書いたこと')
+  failRead.add(path)
+  const refused = (await todoRaw($, { action: 'note', id: 't1', note: '追記' })) as any
+  expect(String(refused.deny)).toContain('読めません')
+  expect(files.get(path)).toBe('書いたこと')
 })
