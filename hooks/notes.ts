@@ -9,20 +9,6 @@ export const newNoteId = (now: number, rand: () => number) =>
 export const notePathFor = (root: string, sessionId: string, noteId: string) =>
   `${root}/notes/${sessionId}/${noteId}.md`
 
-// The first line with something in it, less its heading marks and list bullet.
-export const firstLine = (md: string) => {
-  for (const line of md.split('\n')) {
-    const text = line
-      .trim()
-      .replace(/^#+\s*/, '')
-      .replace(/^(?:[-*+]|\d+[.)])\s+/, '')
-      .trim()
-    if (text) return text
-  }
-
-  return ''
-}
-
 // The command that opens a note: the noteOpener option split on spaces, with {path} put in
 // (or the path added last), else the OS's own opener.
 export const openerArgv = (opener: string, path: string, platform: string) => {

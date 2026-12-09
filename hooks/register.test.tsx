@@ -354,6 +354,7 @@ const notesEngine = (on: any, opts: NotesOpts = {}) => {
   const toasts: string[] = []
   const session = { id: 's1' }
   const failRead = new Set<string>()
+  const reads: string[] = []
   engine(on, [], toasts)
   on('session.id', () => ({ value: session.id }))
   on('fs.write', (_: unknown, e: { path: string; text: string }) => {
@@ -361,9 +362,11 @@ const notesEngine = (on: any, opts: NotesOpts = {}) => {
 
     return { value: undefined }
   })
-  on('fs.read', (_: unknown, e: { path: string }) =>
-    files.has(e.path) && !failRead.has(e.path) ? { value: files.get(e.path) } : { deny: 'missing' },
-  )
+  on('fs.read', (_: unknown, e: { path: string }) => {
+    reads.push(e.path)
+
+    return files.has(e.path) && !failRead.has(e.path) ? { value: files.get(e.path) } : { deny: 'missing' }
+  })
   on('fs.exists', (_: unknown, e: { path: string }) => ({ value: files.has(e.path) }))
   on('fs.list', (_: unknown, e: { path: string }) => ({
     value: [...files.keys()]
@@ -394,7 +397,7 @@ const notesEngine = (on: any, opts: NotesOpts = {}) => {
     return { value: ok() }
   })
 
-  return { files, runs, toasts, session, failRead }
+  return { files, runs, toasts, session, failRead, reads }
 }
 
 const todo = async ($: any, input: Record<string, unknown>) =>
@@ -490,14 +493,18 @@ const settle = async (done: () => boolean) => {
   for (let i = 0; i < 500 && !done(); i++) await Promise.resolve()
 }
 
-test('a TODO with a note shows only its first line and an open button', async ($, on) => {
-  const { files, runs } = notesEngine(on)
+test('a TODO with a note shows no line of it, only an open button', async ($, on) => {
+  const { files, runs, reads } = notesEngine(on)
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
   await todo($, { action: 'add', text: 'PRD にコメント', note: '# 背景\n\n1. スレを読む\n2. 懸念を3つ書く' })
   const path = notesOf(files)[0]!
 
+  const before = reads.length
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect((await ui.find({ type: 'Text', text: /背景/ }))?.text?.trim()).toBe('背景')
+  // Drawing never reads the note file.
+  expect(reads.slice(before)).not.toContain(path)
+  expect(await ui.find({ type: 'Text', text: /背景/ })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /スレを読む/ })).toBeFalsy()
   expect(await ui.find({ type: 'Text', text: /懸念を3つ書く/ })).toBeFalsy()
   expect(await ui.find({ type: 'Button', key: 't1-addnote' } as any)).toBeFalsy()
   await ui.press({ key: 't1-open' })

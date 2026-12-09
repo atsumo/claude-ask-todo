@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Item, Resource, ResourceKind } from '../types'
-import { appendNote, firstLine, newNoteId, notePathFor, openerArgv, shellQuote } from './notes'
+import { appendNote, newNoteId, notePathFor, openerArgv, shellQuote } from './notes'
 
 const PANE = 'ask-todo'
 const TITLE = '確認・TODO'
@@ -938,14 +938,6 @@ export const register: Register = (on, options) => {
         .catch(() => $.ui.toast('メモを作れませんでした'))
     }
 
-    // Only a note's first line is drawn, read afresh each draw so the person's edits show.
-    const previews = new Map<string, string>()
-    for (const r of todoRows) {
-      if (!r.t.notePath) continue
-      const text = await $.fs.read(r.t.notePath).catch(() => undefined)
-      const line = typeof text === 'string' ? firstLine(text) : ''
-      if (line) previews.set(r.t.id, line)
-    }
 
     const todoRow = (r: (typeof todoRows)[number]) => {
       const { t, title, urls, due, group } = r
@@ -955,7 +947,6 @@ export const register: Register = (on, options) => {
       const isOpen = openRow === t.id
       const expand = () => update($, rowOpen, cur => (cur === t.id ? null : t.id))
       const noteButton = t.notePath ? ' 開く' : notesRoot ? ' ＋メモ' : ''
-      const preview = previews.get(t.id)
       const tail =
         links.reduce((n, l) => n + cells(l.label) + 1, 0) +
         (due ? cells(due) + 2 : 0) +
@@ -999,11 +990,6 @@ export const register: Register = (on, options) => {
               )}
             </Box>
           </Box>
-          {preview && (
-            <Text key={`${t.id}-preview`} dimColor>
-              {`${' '.repeat(cells(box) + cells(id))}${fit(preview, Math.max(8, rowCells - cells(box) - cells(id)))}`}
-            </Text>
-          )}
           {isOpen && (
             <Box key={`${t.id}-details`} flexDirection="column" marginLeft={4} marginBottom={1}>
               <Text key={`${t.id}-full`}>{title}</Text>
