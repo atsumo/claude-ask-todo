@@ -43,7 +43,18 @@ Removed when the session ends.
 - A file with an unknown `version` is skipped.
 - `notePath` is fixed when the note is first made and does not follow a `/clear`'s new session
   id. The file outlives the item; the mod sweeps notes untouched for 30 days that no live
-  session file points at (through an item's `notePath` or the file's `notePaths`).
+  session file points at (through an item's `notePath` or the file's `notePaths`), nor any
+  `keep/*.json`.
+
+## keep/<sessionId>.json
+
+Written only by a session with the hub off (`ASK_TODO_HUB=0`), which writes no `sessions/` file.
+It names that session's notes so another session's 30-day sweep keeps them; the hub does not
+read it. Written as `.tmp` then renamed, removed at session end or once the session holds no note.
+
+```json
+{ "version": 1, "sessionId": "f3c1…", "updatedAt": 1796608534000, "notePaths": ["/Users/me/.cache/ask-todo/notes/f3c1…/mfx2k1-0a9z.md"] }
+```
 
 ## inbox/<sessionId>/<ms>-<rand>.json
 

@@ -251,11 +251,18 @@ async function sweepNotes($: EngineInterface) {
   const sessions = `${notesRoot}/sessions`
   const entries = await $.fs.list(sessions).catch(() => undefined)
   if (!entries) return
-  for (const one of entries) {
+  // keep/ holds the notes of sessions with the hub off; it is not there until one runs.
+  const keep = `${notesRoot}/keep`
+  const keepEntries = await $.fs.list(keep).catch(() => [])
+  const listed = [
+    ...entries.map(one => ({ ...one, dir: sessions })),
+    ...keepEntries.map(one => ({ ...one, dir: keep })),
+  ]
+  for (const one of listed) {
     if (one.kind !== 'file' || !one.name.endsWith('.json')) continue
-    const parsed = JSON.parse(await $.fs.read(`${sessions}/${one.name}`)) as { items?: Item[] }
+    const parsed = JSON.parse(await $.fs.read(`${one.dir}/${one.name}`)) as { items?: Item[]; notePaths?: string[] }
     for (const it of parsed.items ?? []) if (it.notePath) kept.add(it.notePath)
-    for (const path of (parsed as { notePaths?: string[] }).notePaths ?? []) kept.add(path)
+    for (const path of parsed.notePaths ?? []) kept.add(path)
   }
   for (const path of old) {
     if (kept.has(path)) continue
@@ -365,9 +372,32 @@ async function mirror($: EngineInterface) {
   hub.lastWrite = Date.now()
 }
 
+// With the hub off there is no session file, so the session's notes are listed in keep/<sid>.json
+// instead: another session's sweep must not take them (docs/protocol.md).
+let keepSid = ''
+async function keepNotes($: EngineInterface) {
+  if (!notesRoot || hub.root) return
+  const sid = await $.session.id().catch(() => '')
+  if (!sid) return
+  const dir = `${notesRoot}/keep`
+  if (keepSid && keepSid !== sid) await $.process.run(['rm', '-f', `${dir}/${keepSid}.json`]).catch(() => undefined)
+  keepSid = sid
+  const file = `${dir}/${sid}.json`
+  const notePaths = (await read($, items)).map(one => one.notePath).filter(Boolean)
+  if (notePaths.length === 0) {
+    await $.process.run(['rm', '-f', file])
+
+    return
+  }
+  await $.process.run(['mkdir', '-p', dir])
+  await $.fs.write(`${file}.tmp`, JSON.stringify({ version: HUB_VERSION, sessionId: sid, updatedAt: Date.now(), notePaths }))
+  await $.process.run(['mv', '-f', `${file}.tmp`, file])
+}
+
 async function setItems($: EngineInterface, fn: (now: Item[]) => Item[]) {
   await update($, items, fn)
   await mirror($).catch(() => undefined)
+  await keepNotes($).catch(() => undefined)
 }
 
 type InboxRequest = { version?: number; action?: string; itemId?: string; value?: string }
@@ -472,6 +502,7 @@ export const register: Register = (on, options) => {
     hub.rexBlock = await env('REX_BLOCK')
     hub.sid = ''
     hub.lastWrite = 0
+    keepSid = ''
     if (hub.root) $.clock.every(POLL_MS, () => void pollInbox($).catch(() => undefined))
     await $.command.register({
       name: 'board',
@@ -547,6 +578,9 @@ export const register: Register = (on, options) => {
   on('session.end', async ($, e, next) => {
     if (hub.root && hub.sid) {
       await $.process.run(['rm', '-f', `${hub.root}/sessions/${hub.sid}.json`]).catch(() => undefined)
+    }
+    if (notesRoot && keepSid) {
+      await $.process.run(['rm', '-f', `${notesRoot}/keep/${keepSid}.json`]).catch(() => undefined)
     }
 
     return next(e)

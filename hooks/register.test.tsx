@@ -698,3 +698,26 @@ test('a failed herdr split falls back to the OS opener', { options: { noteOpener
   expect(runs).toContainEqual(['/usr/bin/open', path])
   await ui.unmount()
 })
+
+test('with the hub off, a session still lists its notes in keep/ and writes no session file', async ($, on) => {
+  const root = '/home/me/.cache/ask-todo'
+  const { files } = notesEngine(on, { env: { ASK_TODO_HUB: '0' } })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await todo($, { action: 'add', text: 'a', note: 'メモ' })
+  const path = notesOf(files)[0]!
+  expect(files.has(`${root}/sessions/s1.json`)).toBe(false)
+  const kept = JSON.parse(files.get(`${root}/keep/s1.json`)!)
+  expect(kept.sessionId).toBe('s1')
+  expect(kept.notePaths).toEqual([path])
+})
+
+test("another session's sweep keeps the notes a hub-off session lists in keep/", async ($, on) => {
+  const root = '/home/me/.cache/ask-todo'
+  const { files, runs } = notesEngine(on, { found: `${root}/notes/old/a.md\n${root}/notes/off/c.md\n` })
+  files.set(`${root}/sessions/x.json`, JSON.stringify({ version: 1, items: [] }))
+  files.set(`${root}/keep/y.json`, JSON.stringify({ version: 1, sessionId: 'y', notePaths: [`${root}/notes/off/c.md`] }))
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await settle(() => runs.filter(r => r[0] === 'rmdir').length >= 2)
+  expect(runs).toContainEqual(['rm', '-f', `${root}/notes/old/a.md`])
+  expect(runs.some(r => r[0] === 'rm' && r.includes(`${root}/notes/off/c.md`))).toBe(false)
+})
