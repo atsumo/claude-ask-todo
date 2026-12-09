@@ -34,7 +34,7 @@ declare module 'claude-code' {
       showAllRefs: boolean
       previewOpen: string | null
       isAdding: boolean
-      noteOpen: string | null
+      rowOpen: string | null
     }
   }
 }

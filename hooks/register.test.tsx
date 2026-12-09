@@ -323,16 +323,21 @@ test('the linkOpener option sends TODO links to terminal-browser', { options: { 
 })
 
 test('pressing a TODO title opens its details and only the checkbox completes it', async ($, on) => {
-  engine(on, [])
-  on('process.run', () => ({ value: ok('/home/me\n') }))
+  notesEngine(on)
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
-  await $.tool.call({ tool: 'mcp__ask-todo__todo', action: 'add', text: 'PRD にコメント', note: '1. スレを読む' } as any)
+  const title = 'PRD にコメントする前に、関係者の懸念をスレッドから拾って三つにまとめておく'
+  await todo($, { action: 'add', text: `${title} https://app.notion.com/p/abc`, note: '1. スレを読む\n2. 懸念を書く' })
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  // Text keys do not reach the drawn tree, so the full title is found by its words.
+  expect(await ui.find({ type: 'Text', text: title })).toBeFalsy()
   await ui.press({ key: 't1-title' })
-  expect(String(await $.tool.call({ tool: 'mcp__ask-todo__todo', action: 'list' } as any).then((r: any) => r.result))).toContain('t1')
+  expect(await ui.find({ type: 'Text', text: title })).toBeTruthy()
+  expect(await ui.find({ type: 'Button', key: 't1-x0' } as any)).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /懸念を書く/ })).toBeFalsy()
+  expect(await todo($, { action: 'list' })).toContain('t1')
   await ui.press({ key: 't1-check' })
-  expect(String(await $.tool.call({ tool: 'mcp__ask-todo__todo', action: 'list' } as any).then((r: any) => r.result))).not.toContain('t1')
+  expect(await todo($, { action: 'list' })).not.toContain('t1')
   await ui.unmount()
 })
 
@@ -465,4 +470,77 @@ test('without a home or ASK_TODO_DIR, note is refused and add still works', asyn
   expect([...files.keys()].some(p => p.endsWith('.md'))).toBe(false)
   const refused = (await todoRaw($, { action: 'note', id: 't1', note: 'y' })) as any
   expect(String(refused.deny)).toContain('メモの置き場がありません')
+})
+
+const settle = async (done: () => boolean) => {
+  for (let i = 0; i < 500 && !done(); i++) await Promise.resolve()
+}
+
+test('a TODO with a note shows only its first line and an open button', async ($, on) => {
+  const { files, runs } = notesEngine(on)
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await todo($, { action: 'add', text: 'PRD にコメント', note: '# 背景\n\n1. スレを読む\n2. 懸念を3つ書く' })
+  const path = notesOf(files)[0]!
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /背景/ }))?.text?.trim()).toBe('背景')
+  expect(await ui.find({ type: 'Text', text: /懸念を3つ書く/ })).toBeFalsy()
+  expect(await ui.find({ type: 'Button', key: 't1-addnote' } as any)).toBeFalsy()
+  await ui.press({ key: 't1-open' })
+  await settle(() => runs.some(r => r[0] === '/usr/bin/open'))
+  expect(runs).toContainEqual(['/usr/bin/open', path])
+  await ui.unmount()
+})
+
+test('a TODO without a note offers +memo, which creates and opens the file', async ($, on) => {
+  const { files, runs } = notesEngine(on)
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await todo($, { action: 'add', text: 'メモなし' })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Button', key: 't1-open' } as any)).toBeFalsy()
+  await ui.press({ key: 't1-addnote' })
+  await settle(() => runs.some(r => r[0] === '/usr/bin/open'))
+  const path = notesOf(files)[0]!
+  expect(files.get(path)).toBe('')
+  expect(runs).toContainEqual(['/usr/bin/open', path])
+  expect(await ui.find({ type: 'Button', key: 't1-open' } as any)).toBeTruthy()
+  await ui.unmount()
+})
+
+test('the noteOpener option opens notes with its command', { options: { noteOpener: 'code -r {path}' } }, async ($, on) => {
+  const { files, runs } = notesEngine(on)
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await todo($, { action: 'add', text: 'a', note: 'メモ' })
+  const path = notesOf(files)[0]!
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 't1-open' })
+  await settle(() => runs.some(r => r[0] === 'code'))
+  expect(runs).toContainEqual(['code', '-r', path])
+  await ui.unmount()
+})
+
+test('a failing opener shows a toast', async ($, on) => {
+  const { toasts } = notesEngine(on, { failOpen: true })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await todo($, { action: 'add', text: 'a', note: 'メモ' })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 't1-open' })
+  await settle(() => toasts.some(t => /開けませんでした/.test(t)))
+  expect(toasts.some(t => /開けませんでした/.test(t))).toBe(true)
+  await ui.unmount()
+})
+
+test('without a note folder, no memo buttons are drawn', async ($, on) => {
+  notesEngine(on, { home: false })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await todo($, { action: 'add', text: 'a' })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Button', key: 't1-check' } as any)).toBeTruthy()
+  expect(await ui.find({ type: 'Button', key: 't1-addnote' } as any)).toBeFalsy()
+  expect(await ui.find({ type: 'Button', key: 't1-open' } as any)).toBeFalsy()
+  await ui.unmount()
 })

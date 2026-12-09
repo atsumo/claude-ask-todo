@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Item, Resource, ResourceKind } from '../types'
-import { appendNote, newNoteId, notePathFor } from './notes'
+import { appendNote, firstLine, newNoteId, notePathFor, openerArgv } from './notes'
 
 const PANE = 'ask-todo'
 const TITLE = '確認・TODO'
@@ -18,7 +18,7 @@ const resources = atom({ plugin: 'ask-todo', key: 'resources' } as const, [], {
 const showAllRefs = atom({ plugin: 'ask-todo', key: 'showAllRefs' } as const, false)
 const previewOpen = atom({ plugin: 'ask-todo', key: 'previewOpen' } as const, null as string | null)
 const isAdding = atom({ plugin: 'ask-todo', key: 'isAdding' } as const, false)
-const noteOpen = atom({ plugin: 'ask-todo', key: 'noteOpen' } as const, null as string | null)
+const rowOpen = atom({ plugin: 'ask-todo', key: 'rowOpen' } as const, null as string | null)
 
 const AGENT_BROWSER = ['/usr/bin/env', 'agent-browser']
 const SHOT = { width: 1000, height: 640 }
@@ -415,6 +415,7 @@ function capture($: EngineInterface, target: string, source: string) {
 
 export const register: Register = (on, options) => {
   const linkOpener = options.linkOpener === 'terminal-browser' ? 'terminal-browser' : 'browser'
+  const noteOpener = typeof options.noteOpener === 'string' ? options.noteOpener : ''
   let cwd = ''
   on('session.start', async ($, e, next) => {
     cwd = e.cwd
@@ -737,7 +738,7 @@ export const register: Register = (on, options) => {
     const refsAll = await read($, resources)
     const isAllRefs = await read($, showAllRefs)
     const adding = await read($, isAdding)
-    const openNote = await read($, noteOpen)
+    const openRow = await read($, rowOpen)
     const width = Math.max(20, (e.props.bodyColumns ?? 48) - 14)
     // A TODO row spans the pane less its paddingX, kept one short so it never wraps.
     const rowCells = Math.max(20, (e.props.bodyColumns ?? 48) - 3)
@@ -818,93 +819,94 @@ export const register: Register = (on, options) => {
 
     const openLink = (url: string) => (linkOpener === 'terminal-browser' ? browse(url, url) : openInBrowser(url))
 
+    // A note opens in the person's editor (the noteOpener option), else the OS's own opener.
+    const openNoteFile = (path: string) =>
+      $.process
+        .run(openerArgv(noteOpener, path, platform))
+        .then(result => {
+          if (result.exitCode !== 0) void $.ui.toast(`開けませんでした: ${path}`)
+        })
+        .catch(() => $.ui.toast(`開けませんでした: ${path}`))
+    const addNote = (t: Item) => {
+      void ensureNote($, t)
+        .then(path => (path ? openNoteFile(path) : $.ui.toast('メモの置き場がありません')))
+        .catch(() => $.ui.toast('メモを作れませんでした'))
+    }
+
+    // Only a note's first line is drawn, read afresh each draw so the person's edits show.
+    const previews = new Map<string, string>()
+    for (const r of todoRows) {
+      if (!r.t.notePath) continue
+      const text = await $.fs.read(r.t.notePath).catch(() => undefined)
+      const line = typeof text === 'string' ? firstLine(text) : ''
+      if (line) previews.set(r.t.id, line)
+    }
+
     const todoRow = (r: (typeof todoRows)[number]) => {
       const { t, title, urls, due, group } = r
       const links = urls.map(u => ({ url: u, label: `↗${linkLabel(u)}` }))
       const box = t.isDone ? '[x]' : '[ ]'
       const id = ` ${t.id.padEnd(3)} `
-      const hasNote = !!t.note
-      const isOpen = openNote === t.id
-      const expand = () => update($, noteOpen, cur => (cur === t.id ? null : t.id))
-      const noteLabel = isOpen ? ' ▾メモ' : ' ▸メモ'
+      const isOpen = openRow === t.id
+      const expand = () => update($, rowOpen, cur => (cur === t.id ? null : t.id))
+      const noteButton = t.notePath ? ' 開く' : notesRoot ? ' ＋メモ' : ''
+      const preview = previews.get(t.id)
       const tail =
         links.reduce((n, l) => n + cells(l.label) + 1, 0) +
         (due ? cells(due) + 2 : 0) +
-        (hasNote ? cells(noteLabel) : 0)
+        cells(noteButton)
       const room = Math.max(8, rowCells - cells(box) - cells(id) - tail)
       const label = `${box}${id}${fit(title, room)}`
 
-      const row = (
-        <Box key={t.id} flexDirection="row" justifyContent="space-between">
-          {/* Only the checkbox completes a TODO; the title opens its details, so a look never marks it done. */}
-          <Box flexDirection="row">
-            <Button key={`${t.id}-check`} plain dimColor={t.isDone} label={box} onPress={() => toggle(t)} />
-            <Button
-              key={`${t.id}-title`}
-              plain
-              dimColor={t.isDone}
-              label={label.slice(box.length)}
-              onPress={expand}
-            />
-          </Box>
-          <Box flexDirection="row">
-            {hasNote && (
-              <Button
-                key={`${t.id}-note`}
-                plain
-                dimColor={!isOpen}
-                label={noteLabel}
-                onPress={expand}
-              />
-            )}
-            {links.map((l, i) => (
-              <Button
-                key={`${t.id}-l${i}`}
-                plain
-                dimColor
-                label={` ${l.label}`}
-                onPress={() => openLink(l.url)}
-              />
-            ))}
-            {due && !t.isDone && (
-              <Text color={DUE_COLOR[group]} dimColor={!DUE_COLOR[group]}>{`  ${due}`}</Text>
-            )}
-          </Box>
-        </Box>
-      )
-      if (!isOpen) return row
-
       return (
         <Box key={`${t.id}-wrap`} flexDirection="column">
-          {row}
-          <Box key={`${t.id}-notebody`} flexDirection="column" marginLeft={4} marginBottom={1}>
-            <Text dimColor>{title}</Text>
-            {hasNote ? (
-              t.note!.split('\n').map((line, i) => {
-                // A URL in a note is a button like the row's own links, so the note can be a jumping-off point.
-                const { title: text, urls: lineUrls } = splitLinks(line)
-                if (lineUrls.length === 0) return <Text key={`${t.id}-n${i}`}>{line || ' '}</Text>
-
-                return (
-                  <Box key={`${t.id}-n${i}`} flexDirection="row">
-                    {text && <Text>{`${text} `}</Text>}
-                    {lineUrls.map((u, j) => (
-                      <Button
-                        key={`${t.id}-n${i}-l${j}`}
-                        plain
-                        label={`↗${linkLabel(u)}`}
-                        onPress={() => openLink(u)}
-                      />
-                    ))}
-                  </Box>
+          <Box key={t.id} flexDirection="row" justifyContent="space-between">
+            {/* Only the checkbox completes a TODO; the title opens its details, so a look never marks it done. */}
+            <Box flexDirection="row">
+              <Button key={`${t.id}-check`} plain dimColor={t.isDone} label={box} onPress={() => toggle(t)} />
+              <Button
+                key={`${t.id}-title`}
+                plain
+                dimColor={t.isDone}
+                label={label.slice(box.length)}
+                onPress={expand}
+              />
+            </Box>
+            <Box flexDirection="row">
+              {links.map((l, i) => (
+                <Button
+                  key={`${t.id}-l${i}`}
+                  plain
+                  dimColor
+                  label={` ${l.label}`}
+                  onPress={() => openLink(l.url)}
+                />
+              ))}
+              {due && !t.isDone && (
+                <Text color={DUE_COLOR[group]} dimColor={!DUE_COLOR[group]}>{`  ${due}`}</Text>
+              )}
+              {t.notePath ? (
+                <Button key={`${t.id}-open`} plain label={noteButton} onPress={() => void openNoteFile(t.notePath!)} />
+              ) : (
+                noteButton && (
+                  <Button key={`${t.id}-addnote`} plain dimColor label={noteButton} onPress={() => addNote(t)} />
                 )
-              })
-            ) : (
-              <Text key={`${t.id}-nonote`} dimColor>
-                メモはまだありません
-              </Text>
-            )}
+              )}
+            </Box>
           </Box>
+          {preview && (
+            <Text key={`${t.id}-preview`} dimColor>
+              {`${' '.repeat(cells(box) + cells(id))}${fit(preview, Math.max(8, rowCells - cells(box) - cells(id)))}`}
+            </Text>
+          )}
+          {isOpen && (
+            <Box key={`${t.id}-details`} flexDirection="column" marginLeft={4} marginBottom={1}>
+              <Text key={`${t.id}-full`}>{title}</Text>
+              {urls.map((u, i) => (
+                <Button key={`${t.id}-x${i}`} plain dimColor label={`↗ ${fit(u, rowCells - 6)}`} onPress={() => openLink(u)} />
+              ))}
+            </Box>
+          )}
         </Box>
       )
     }

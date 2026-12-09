@@ -17,6 +17,12 @@
         "browser",
         "terminal-browser"
       ]
+    },
+    "noteOpener": {
+      "type": "string",
+      "title": "TODO のメモを開くコマンド",
+      "description": "空なら OS の「開く」。{path} がメモのパスに置き換わる（例: code {path}）",
+      "default": ""
     }
   }
 }
