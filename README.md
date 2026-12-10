@@ -50,6 +50,25 @@ Both are looked up on your `PATH`.
 - Image previews need a terminal that draws images (kitty, Ghostty, iTerm2 and others). Elsewhere the row shows its text instead.
 - To make Claude use the pane every time, add a line like this to your `CLAUDE.md`: "Ask me decisions only I can make with the ask-todo pane, and keep working while you wait."
 
+## orchestrator: every session in one pane
+
+A second mod in this repository. `/orchestrator` opens the pane 全セッション: each running session that waits on you, with its unanswered questions (choice buttons) and undone TODOs (完了, link buttons, 開く for a note). A press goes to that session, which answers or completes it as its own pane would. Inside [herdr](https://herdr.dev), 移動 brings the session's pane forward. It needs ask-todo in each session; it reads the sessions only while its pane is open.
+
+```
+/plugin install orchestrator --marketplace atsumo/claude-ask-todo
+```
+
+Its `noteOpener` and `noteEditor` settings work as ask-todo's. A free answer is given in the session itself.
+
+## Development
+
+```
+claude plugin test .              # ask-todo (hooks/*.test.*)
+claude plugin test orchestrator   # orchestrator
+```
+
+`claude plugin test .` also picks up `orchestrator/hooks/*.test.*` and runs them against ask-todo, where they fail: read its `hooks/` results only.
+
 ## License
 
 MIT

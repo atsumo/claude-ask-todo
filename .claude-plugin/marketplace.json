@@ -1,5 +1,8 @@
 {
   "name": "claude-ask-todo",
   "owner": { "name": "atsumo" },
-  "plugins": [{ "name": "ask-todo", "source": "./" }]
+  "plugins": [
+    { "name": "ask-todo", "source": "./" },
+    { "name": "orchestrator", "source": "./orchestrator" }
+  ]
 }

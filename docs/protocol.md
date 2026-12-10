@@ -67,6 +67,9 @@ Written as `<name>.tmp` and renamed to `<name>.json`; readers ignore anything no
 { "version": 1, "action": "done",   "itemId": "t1", "from": "hub", "at": 1796608540000 }
 ```
 
+- `from` names the writer: `hub` (the Rex panel) or `orchestrator` (the orchestrator mod). The mod
+  treats both alike.
+
 - `answer`: the mod answers the question exactly as a press in its own pane does (marks it done,
   then submits the answer as the session's next prompt). If the question is already done, the
   request is dropped: the first answer wins.
